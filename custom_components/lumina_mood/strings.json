@@ -1,0 +1,200 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Room to Lumina Mood",
+        "description": "Pick a Home Assistant Area for instant zero-click setup. Lumina Mood automatically discovers your occupancy sensors, illuminance sensors, lights (primary, ambient, and gradient strips), TVs, and weather context.",
+        "data": {
+          "area_id": "Home Assistant Area",
+          "name": "Custom Room Name (optional)"
+        }
+      }
+    },
+    "error": {
+      "area_or_name_required": "Select a Home Assistant Area or enter a custom room name."
+    },
+    "abort": {
+      "already_configured": "This room is already configured in Lumina Mood."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Customize Room Devices",
+        "description": "Optional overrides. Leave auto-discover enabled to automatically pick up newly added devices in this Area.",
+        "data": {
+          "auto_discover": "Auto-discover devices from Area",
+          "occupancy_sensors": "Occupancy / Motion / Presence Sensors",
+          "illuminance_sensors": "Illuminance (Lux) Sensors",
+          "primary_lights": "Primary (Main / Ceiling) Lights",
+          "secondary_lights": "Secondary (Lamp / Ambient) Lights",
+          "accent_lights": "Accent / Gradient Strip Lights",
+          "excluded_lights": "Excluded Lights",
+          "media_players": "TV / Video Media Players (Auto Movie)",
+          "weather_entity": "Weather Entity"
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "occupied": {
+        "name": "Occupied"
+      },
+      "cooldown": {
+        "name": "Cooldown"
+      },
+      "daylight_sufficient": {
+        "name": "Daylight Sufficient"
+      },
+      "manual_override": {
+        "name": "Manual Override"
+      },
+      "snoozed": {
+        "name": "Snoozed"
+      }
+    },
+    "button": {
+      "toggle_lights": {
+        "name": "Toggle Lights"
+      },
+      "previous_mood": {
+        "name": "Previous Mood"
+      },
+      "snooze_one_hour": {
+        "name": "Snooze 1 Hour"
+      },
+      "resume_auto": {
+        "name": "Resume Auto"
+      },
+      "recalibrate_light_offset": {
+        "name": "Recalibrate Light Offset"
+      }
+    },
+    "number": {
+      "occupancy_hold": {
+        "name": "Occupancy Hold"
+      },
+      "cooldown_duration": {
+        "name": "Cooldown Duration"
+      },
+      "dark_threshold": {
+        "name": "Dark Threshold"
+      },
+      "bright_threshold": {
+        "name": "Bright Threshold"
+      },
+      "min_on_dwell": {
+        "name": "Minimum On Dwell"
+      }
+    },
+    "select": {
+      "mood": {
+        "name": "Mood",
+        "state": {
+          "auto": "Auto (Circadian)",
+          "day": "Day",
+          "focus": "Focus",
+          "relax": "Relax",
+          "night": "Night",
+          "movie": "Movie",
+          "dinner": "Dinner",
+          "cook": "Cook",
+          "party": "Party"
+        }
+      }
+    },
+    "sensor": {
+      "lighting_state": {
+        "name": "Lighting State",
+        "state": {
+          "off": "Off",
+          "on": "On",
+          "cooldown": "Cooldown",
+          "suppressed_daylight": "Suppressed (Daylight)",
+          "manual_override": "Manual Override",
+          "snoozed": "Snoozed"
+        }
+      },
+      "natural_lux": {
+        "name": "Effective Natural Lux"
+      },
+      "daylight_factor": {
+        "name": "Daylight Factor"
+      },
+      "decision_reason": {
+        "name": "Daylight Decision Reason"
+      },
+      "learned_light_lux": {
+        "name": "Learned Light Contribution"
+      }
+    },
+    "switch": {
+      "automation": {
+        "name": "Automation"
+      },
+      "room_lights": {
+        "name": "Room Lights"
+      },
+      "daylight_control": {
+        "name": "Daylight Control"
+      },
+      "daylight_harvesting": {
+        "name": "Daylight Harvesting"
+      },
+      "auto_movie": {
+        "name": "Auto Movie Mode"
+      }
+    }
+  },
+  "services": {
+    "set_mood": {
+      "name": "Set mood",
+      "description": "Change the active lighting mood for one or all Lumina Mood rooms.",
+      "fields": {
+        "device_id": {
+          "name": "Room device",
+          "description": "Optional Lumina Mood room device. Omit to apply to all rooms."
+        },
+        "mood": {
+          "name": "Mood",
+          "description": "Lighting mood to activate."
+        }
+      }
+    },
+    "snooze": {
+      "name": "Snooze automation",
+      "description": "Turn off room lights and temporarily pause automatic lighting.",
+      "fields": {
+        "device_id": {
+          "name": "Room device",
+          "description": "Optional Lumina Mood room device. Omit to snooze all rooms."
+        },
+        "minutes": {
+          "name": "Duration",
+          "description": "Minutes to keep automatic lighting snoozed."
+        }
+      }
+    },
+    "resume_auto": {
+      "name": "Resume automatic lighting",
+      "description": "Clear any manual override or snooze and immediately resume automatic lighting.",
+      "fields": {
+        "device_id": {
+          "name": "Room device",
+          "description": "Optional Lumina Mood room device. Omit to resume all rooms."
+        }
+      }
+    },
+    "recalibrate": {
+      "name": "Recalibrate light offset",
+      "description": "Reset the auto-learned indoor artificial light lux contribution.",
+      "fields": {
+        "device_id": {
+          "name": "Room device",
+          "description": "Optional Lumina Mood room device. Omit to recalibrate all rooms."
+        }
+      }
+    }
+  }
+}

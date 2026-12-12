@@ -1,0 +1,48 @@
+set_mood:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: lumina_mood
+    mood:
+      required: true
+      selector:
+        select:
+          options:
+            - auto
+            - day
+            - focus
+            - relax
+            - night
+            - movie
+            - dinner
+            - cook
+            - party
+
+snooze:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: lumina_mood
+    minutes:
+      default: 60
+      selector:
+        number:
+          min: 1
+          max: 1440
+          unit_of_measurement: min
+
+resume_auto:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: lumina_mood
+
+recalibrate:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: lumina_mood

@@ -1,0 +1,668 @@
+"""End-to-end async tests for LightArbitrator, LightEngine, Discovery, and RoomController."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import types
+import unittest
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _install_ha_stubs() -> None:
+    """Install minimal Home Assistant module stubs when HA core is not installed."""
+    if "homeassistant" in sys.modules:
+        return
+
+    def _pkg(name: str) -> types.ModuleType:
+        mod = types.ModuleType(name)
+        mod.__path__ = []
+        sys.modules[name] = mod
+        return mod
+
+    def _mod(name: str) -> types.ModuleType:
+        mod = types.ModuleType(name)
+        sys.modules[name] = mod
+        return mod
+
+    # Stub voluptuous if not installed
+    if "voluptuous" not in sys.modules:
+        vol = _mod("voluptuous")
+        vol.Schema = lambda schema: schema
+        vol.Optional = lambda key, default=None: key
+        vol.Required = lambda key, default=None: key
+        vol.In = lambda items: items
+        vol.All = lambda *args: args
+        vol.Coerce = lambda typ: typ
+        vol.Range = lambda **kwargs: kwargs
+
+    _pkg("homeassistant")
+    _pkg("homeassistant.components")
+    _pkg("homeassistant.helpers")
+    _pkg("homeassistant.util")
+
+    # homeassistant.const
+    const = _mod("homeassistant.const")
+    const.STATE_ON = "on"
+    const.STATE_OFF = "off"
+    const.ATTR_ENTITY_ID = "entity_id"
+    const.ATTR_OPTION = "option"
+    const.SERVICE_TURN_ON = "turn_on"
+    const.SERVICE_TURN_OFF = "turn_off"
+    const.SERVICE_SELECT_OPTION = "select_option"
+    const.LIGHT_LUX = "lx"
+    const.PERCENTAGE = "%"
+
+    class Platform:
+        BINARY_SENSOR = "binary_sensor"
+        BUTTON = "button"
+        NUMBER = "number"
+        SELECT = "select"
+        SENSOR = "sensor"
+        SWITCH = "switch"
+
+    const.Platform = Platform
+
+    # homeassistant.core
+    core = _mod("homeassistant.core")
+
+    @dataclass
+    class Context:
+        id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @dataclass
+    class Event:
+        event_type: str
+        data: dict[str, Any]
+        context: Context = field(default_factory=Context)
+
+    core.Context = Context
+    core.Event = Event
+    core.HomeAssistant = Any
+    core.ServiceCall = Any
+    core.CALLBACK_TYPE = Any
+    core.callback = lambda fn: fn
+
+    # homeassistant.helpers.config_validation
+    cv = _mod("homeassistant.helpers.config_validation")
+    cv.string = str
+
+    # homeassistant.config_entries
+    ce = _mod("homeassistant.config_entries")
+    ce.ConfigEntry = Any
+
+    # homeassistant.util.dt
+    dt = _mod("homeassistant.util.dt")
+    dt.now = lambda: datetime(2026, 6, 15, 20, 30, tzinfo=UTC)
+
+    # homeassistant.components.*
+    light = _mod("homeassistant.components.light")
+    light.DOMAIN = "light"
+    light.ATTR_BRIGHTNESS = "brightness"
+    light.ATTR_COLOR_TEMP_KELVIN = "color_temp_kelvin"
+    light.ATTR_RGB_COLOR = "rgb_color"
+    light.ATTR_SUPPORTED_COLOR_MODES = "supported_color_modes"
+    light.ATTR_TRANSITION = "transition"
+
+    class ColorMode:
+        COLOR_TEMP = "color_temp"
+        RGB = "rgb"
+        RGBW = "rgbw"
+        RGBWW = "rgbww"
+        HS = "hs"
+        XY = "xy"
+        BRIGHTNESS = "brightness"
+        ONOFF = "onoff"
+
+    light.ColorMode = ColorMode
+
+    select = _mod("homeassistant.components.select")
+    select.DOMAIN = "select"
+
+    bs = _mod("homeassistant.components.binary_sensor")
+    bs.DOMAIN = "binary_sensor"
+
+    class BinarySensorDeviceClass:
+        OCCUPANCY = "occupancy"
+        MOTION = "motion"
+        PRESENCE = "presence"
+        LIGHT = "light"
+
+    bs.BinarySensorDeviceClass = BinarySensorDeviceClass
+
+    sensor = _mod("homeassistant.components.sensor")
+    sensor.DOMAIN = "sensor"
+
+    class SensorDeviceClass:
+        ILLUMINANCE = "illuminance"
+
+    sensor.SensorDeviceClass = SensorDeviceClass
+
+    # homeassistant.helpers.*
+    er = _mod("homeassistant.helpers.entity_registry")
+    er.EVENT_ENTITY_REGISTRY_UPDATED = "entity_registry_updated"
+    er.async_get = lambda hass: hass.entity_registry
+
+    dr = _mod("homeassistant.helpers.device_registry")
+    dr.EVENT_DEVICE_REGISTRY_UPDATED = "device_registry_updated"
+    dr.async_get = lambda hass: hass.device_registry
+
+    ar = _mod("homeassistant.helpers.area_registry")
+    ar.async_get = lambda hass: hass.area_registry
+
+    ev = _mod("homeassistant.helpers.event")
+
+    def _track_state(hass, entity_ids, action):
+        ids = [entity_ids] if isinstance(entity_ids, str) else list(entity_ids)
+        return hass.add_state_listener(ids, action)
+
+    def _call_later(hass, delay, action):
+        return hass.add_timer(delay, action)
+
+    def _track_interval(hass, action, interval):
+        return hass.add_interval(interval, action)
+
+    ev.async_track_state_change_event = _track_state
+    ev.async_call_later = _call_later
+    ev.async_track_time_interval = _track_interval
+
+    storage = _mod("homeassistant.helpers.storage")
+
+    class FakeStore:
+        def __init__(self, hass, version, key):
+            self._hass = hass
+            self._key = key
+
+        async def async_load(self):
+            return self._hass.storage.get(self._key)
+
+        async def async_save(self, data):
+            self._hass.storage[self._key] = data
+
+    storage.Store = FakeStore
+
+
+_install_ha_stubs()
+
+from homeassistant.core import Context, Event
+
+from custom_components.lumina_mood.const import (
+    CONF_AREA_ID,
+    CONF_NAME,
+    MOOD_AUTO,
+    MOOD_MOVIE,
+    STATE_COOLDOWN,
+    STATE_MANUAL_OVERRIDE,
+    STATE_OFF,
+    STATE_ON,
+    STATE_SNOOZED,
+)
+from custom_components.lumina_mood.controller import RoomController
+from custom_components.lumina_mood.discovery import (
+    classify_light_role,
+    discover_area_devices,
+)
+from custom_components.lumina_mood.light_engine import (
+    LightArbitrator,
+    build_turn_on_payload,
+)
+from custom_components.lumina_mood.moods import LightTarget
+
+
+@dataclass
+class FakeState:
+    entity_id: str
+    state: str
+    attributes: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class FakeEntityEntry:
+    entity_id: str
+    domain: str
+    area_id: str | None = None
+    device_id: str | None = None
+    device_class: str | None = None
+    original_device_class: str | None = None
+    name: str | None = None
+    original_name: str | None = None
+    platform: str = "hue"
+    disabled_by: str | None = None
+    hidden_by: str | None = None
+
+
+@dataclass
+class FakeDeviceEntry:
+    id: str
+    area_id: str | None = None
+
+
+@dataclass
+class FakeAreaEntry:
+    id: str
+    name: str
+
+
+class FakeRegistry:
+    def __init__(self) -> None:
+        self.entities: dict[str, FakeEntityEntry] = {}
+        self.devices: dict[str, FakeDeviceEntry] = {}
+        self.areas: dict[str, FakeAreaEntry] = {}
+
+    def async_get_area(self, area_id: str) -> FakeAreaEntry | None:
+        return self.areas.get(area_id)
+
+
+class FakeStates:
+    def __init__(self, hass: FakeHass) -> None:
+        self._hass = hass
+        self._states: dict[str, FakeState] = {}
+
+    def get(self, entity_id: str) -> FakeState | None:
+        return self._states.get(entity_id)
+
+    def async_entity_ids(self, domain: str | None = None) -> list[str]:
+        if domain is None:
+            return list(self._states)
+        prefix = f"{domain}."
+        return [eid for eid in self._states if eid.startswith(prefix)]
+
+    def set(
+        self,
+        entity_id: str,
+        state: str,
+        attributes: dict[str, Any] | None = None,
+        *,
+        context: Context | None = None,
+        fire: bool = True,
+    ) -> None:
+        old_state = self._states.get(entity_id)
+        new_state = FakeState(entity_id, state, dict(attributes or {}))
+        self._states[entity_id] = new_state
+        if fire:
+            self._hass.dispatch_state(entity_id, old_state, new_state, context or Context())
+
+
+class FakeServices:
+    def __init__(self, hass: FakeHass) -> None:
+        self._hass = hass
+        self.calls: list[tuple[str, str, dict[str, Any], Context | None]] = []
+
+    async def async_call(
+        self,
+        domain: str,
+        service: str,
+        service_data: dict[str, Any],
+        context: Context | None = None,
+    ) -> None:
+        self.calls.append((domain, service, dict(service_data), context))
+        eid = service_data.get("entity_id")
+        if domain == "light" and isinstance(eid, str):
+            existing = self._hass.states.get(eid)
+            attrs = dict(existing.attributes) if existing else {}
+            if service == "turn_on":
+                if "brightness" in service_data:
+                    attrs["brightness"] = service_data["brightness"]
+                self._hass.states.set(eid, "on", attrs, context=context)
+            elif service == "turn_off":
+                self._hass.states.set(eid, "off", attrs, context=context)
+        elif domain == "select" and service == "select_option" and isinstance(eid, str):
+            existing = self._hass.states.get(eid)
+            attrs = dict(existing.attributes) if existing else {}
+            self._hass.states.set(eid, service_data["option"], attrs, context=context)
+
+
+class FakeBus:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+        self._listeners: list[tuple[str, Any]] = []
+
+    def async_fire(self, event_type: str, event_data: dict[str, Any]) -> None:
+        self.events.append((event_type, dict(event_data)))
+
+    def async_listen(self, event_type: str, callback_fn: Any):
+        pair = (event_type, callback_fn)
+        self._listeners.append(pair)
+        return lambda: self._listeners.remove(pair) if pair in self._listeners else None
+
+
+class FakeHass:
+    def __init__(self) -> None:
+        self.states = FakeStates(self)
+        self.services = FakeServices(self)
+        self.bus = FakeBus()
+        self.storage: dict[str, Any] = {}
+        self.entity_registry = FakeRegistry()
+        self.device_registry = FakeRegistry()
+        self.area_registry = FakeRegistry()
+        self._state_listeners: list[tuple[set[str], Any]] = []
+        self.pending_timers: list[tuple[float, Any]] = []
+        self._tasks: list[asyncio.Task[Any]] = []
+
+    def add_state_listener(self, entity_ids: list[str], fn: Any):
+        entry = (set(entity_ids), fn)
+        self._state_listeners.append(entry)
+        return lambda: self._state_listeners.remove(entry) if entry in self._state_listeners else None
+
+    def add_timer(self, delay: float | timedelta, fn: Any):
+        secs = delay.total_seconds() if isinstance(delay, timedelta) else float(delay)
+        item = (secs, fn)
+        self.pending_timers.append(item)
+        return lambda: self.pending_timers.remove(item) if item in self.pending_timers else None
+
+    def add_interval(self, interval: timedelta, fn: Any):
+        return lambda: None
+
+    def async_create_task(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._tasks.append(task)
+        return task
+
+    async def flush_tasks(self) -> None:
+        while self._tasks:
+            batch = list(self._tasks)
+            self._tasks.clear()
+            await asyncio.gather(*batch)
+
+    def dispatch_state(
+        self,
+        entity_id: str,
+        old_state: FakeState | None,
+        new_state: FakeState,
+        context: Context,
+    ) -> None:
+        event = Event(
+            "state_changed",
+            {"entity_id": entity_id, "old_state": old_state, "new_state": new_state},
+            context=context,
+        )
+        for ids, fn in list(self._state_listeners):
+            if entity_id in ids:
+                fn(event)
+
+
+@dataclass
+class FakeConfigEntry:
+    entry_id: str
+    title: str
+    data: dict[str, Any]
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
+    """End-to-end tests for zero-click discovery, arbitration, and room automation."""
+
+    def test_light_role_auto_classification(self) -> None:
+        self.assertEqual(
+            classify_light_role("light.living_ceiling", "Living Ceiling"), "primary"
+        )
+        self.assertEqual(
+            classify_light_role("light.sofa_floor_lamp", "Sofa Floor Lamp"), "secondary"
+        )
+        self.assertEqual(
+            classify_light_role("light.tv_lightstrip", "TV Lightstrip"), "accent"
+        )
+        self.assertEqual(
+            classify_light_role("light.mystery_bulb", "Mystery", has_gradient_select=True),
+            "accent",
+        )
+
+    def test_zero_click_area_discovery(self) -> None:
+        hass = FakeHass()
+        hass.area_registry.areas["living"] = FakeAreaEntry("living", "Living Room")
+        hass.device_registry.devices["dev_epl"] = FakeDeviceEntry("dev_epl", "living")
+
+        hass.entity_registry.entities = {
+            "binary_sensor.epl_occupancy": FakeEntityEntry(
+                "binary_sensor.epl_occupancy",
+                "binary_sensor",
+                device_id="dev_epl",
+                device_class="occupancy",
+            ),
+            "sensor.epl_lux": FakeEntityEntry(
+                "sensor.epl_lux",
+                "sensor",
+                device_id="dev_epl",
+                device_class="illuminance",
+            ),
+            "light.living_ceiling": FakeEntityEntry(
+                "light.living_ceiling", "light", area_id="living", original_name="Ceiling"
+            ),
+            "light.living_table_lamp": FakeEntityEntry(
+                "light.living_table_lamp", "light", area_id="living", original_name="Table Lamp"
+            ),
+            "light.living_signe": FakeEntityEntry(
+                "light.living_signe", "light", area_id="living", original_name="Signe"
+            ),
+            "select.living_signe_gradient_scene": FakeEntityEntry(
+                "select.living_signe_gradient_scene", "select", area_id="living"
+            ),
+            "media_player.living_apple_tv": FakeEntityEntry(
+                "media_player.living_apple_tv", "media_player", area_id="living", original_name="Apple TV"
+            ),
+            "media_player.living_sonos": FakeEntityEntry(
+                "media_player.living_sonos", "media_player", area_id="living", original_name="Sonos Speaker"
+            ),
+        }
+        hass.states.set("weather.forecast_home", "partlycloudy", {"cloud_coverage": 45}, fire=False)
+
+        devices = discover_area_devices(hass, "living")
+        self.assertEqual(devices.occupancy_sensors, ("binary_sensor.epl_occupancy",))
+        self.assertEqual(devices.illuminance_sensors, ("sensor.epl_lux",))
+        self.assertEqual(devices.primary_lights, ("light.living_ceiling",))
+        self.assertEqual(devices.secondary_lights, ("light.living_table_lamp",))
+        self.assertEqual(devices.accent_lights, ("light.living_signe",))
+        self.assertEqual(devices.media_players, ("media_player.living_apple_tv",))
+        self.assertEqual(devices.weather_entity, "weather.forecast_home")
+
+    def test_capability_aware_light_payloads(self) -> None:
+        hass = FakeHass()
+        hass.states.set(
+            "light.ct_bulb",
+            "off",
+            {
+                "supported_color_modes": ["color_temp", "xy"],
+                "min_color_temp_kelvin": 2200,
+                "max_color_temp_kelvin": 6500,
+            },
+            fire=False,
+        )
+        hass.states.set(
+            "light.rgb_only",
+            "off",
+            {"supported_color_modes": ["rgb"]},
+            fire=False,
+        )
+        hass.states.set(
+            "light.dimmer_only",
+            "off",
+            {"supported_color_modes": ["brightness"]},
+            fire=False,
+        )
+        hass.states.set(
+            "light.relay_only",
+            "off",
+            {"supported_color_modes": ["onoff"]},
+            fire=False,
+        )
+
+        target = LightTarget(brightness_pct=80, color_temp_kelvin=2000, rgb_color=(255, 160, 80))
+
+        ct_payload = build_turn_on_payload(hass, "light.ct_bulb", target)
+        self.assertEqual(ct_payload["color_temp_kelvin"], 2200)  # clamped to min
+        self.assertNotIn("rgb_color", ct_payload)
+
+        rgb_payload = build_turn_on_payload(hass, "light.rgb_only", target)
+        self.assertEqual(rgb_payload["rgb_color"], [255, 160, 80])
+        self.assertNotIn("color_temp_kelvin", rgb_payload)
+
+        dim_payload = build_turn_on_payload(hass, "light.dimmer_only", target)
+        self.assertIn("brightness", dim_payload)
+        self.assertNotIn("rgb_color", dim_payload)
+        self.assertNotIn("color_temp_kelvin", dim_payload)
+
+        relay_payload = build_turn_on_payload(hass, "light.relay_only", target)
+        self.assertEqual(relay_payload, {"entity_id": "light.relay_only"})
+
+    def test_shared_light_arbitrator_reference_counting(self) -> None:
+        arb = LightArbitrator()
+        arb.claim("room_a", "light.hallway")
+        arb.claim("room_b", "light.hallway")
+        self.assertEqual(arb.active_owners("light.hallway"), frozenset({"room_a", "room_b"}))
+
+        # Room A releases -> light must stay ON for Room B
+        self.assertFalse(arb.release("room_a", "light.hallway"))
+        self.assertEqual(arb.active_owners("light.hallway"), frozenset({"room_b"}))
+
+        # Room B releases -> light may now turn OFF
+        self.assertTrue(arb.release("room_b", "light.hallway"))
+        self.assertEqual(arb.active_owners("light.hallway"), frozenset())
+
+    async def test_controller_occupancy_cooldown_and_manual_override(self) -> None:
+        hass = FakeHass()
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Kitchen")
+        hass.entity_registry.entities = {
+            "binary_sensor.kitchen_occ": FakeEntityEntry(
+                "binary_sensor.kitchen_occ", "binary_sensor", area_id="kitchen", device_class="occupancy"
+            ),
+            "sensor.kitchen_lux": FakeEntityEntry(
+                "sensor.kitchen_lux", "sensor", area_id="kitchen", device_class="illuminance"
+            ),
+            "light.kitchen_main": FakeEntityEntry(
+                "light.kitchen_main", "light", area_id="kitchen", original_name="Kitchen Ceiling"
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -10.0}, fire=False)
+        hass.states.set("weather.home", "cloudy", {"cloud_coverage": 90}, fire=False)
+        hass.states.set("binary_sensor.kitchen_occ", "off", fire=False)
+        hass.states.set("sensor.kitchen_lux", "15", fire=False)
+        hass.states.set(
+            "light.kitchen_main",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+
+        entry = FakeConfigEntry(
+            entry_id="entry_kitchen",
+            title="Kitchen",
+            data={CONF_AREA_ID: "kitchen", CONF_NAME: "Kitchen"},
+        )
+        arb = LightArbitrator()
+        ctrl = RoomController(hass, entry, arb)
+        await ctrl.async_start()
+
+        # 1. Person enters dark kitchen -> lights turn ON immediately
+        hass.states.set("binary_sensor.kitchen_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.kitchen_main").state, "on")
+
+        # 2. Weather report suddenly flips to sunny -> lights must NOT turn off!
+        hass.states.set("weather.home", "sunny", {"cloud_coverage": 0})
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.kitchen_main").state, "on")
+
+        # 3. Human flips wall switch OFF -> enters manual override & stays OFF even on re-motion!
+        hass.states.set("light.kitchen_main", "off", context=Context())
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_MANUAL_OVERRIDE)
+        self.assertTrue(ctrl.is_manual_override)
+
+        # Resume auto clears override and restores lighting while occupied
+        await ctrl.async_resume_auto()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertFalse(ctrl.is_manual_override)
+
+        # 4. Person leaves -> hold timer fires -> cooldown -> off
+        hass.states.set("binary_sensor.kitchen_occ", "off")
+        await hass.flush_tasks()
+        # Fire hold timer
+        hold_timers = [fn for secs, fn in hass.pending_timers if secs == ctrl.occupancy_hold_seconds]
+        self.assertTrue(hold_timers)
+        hold_timers[0](datetime.now(UTC))
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_COOLDOWN)
+
+        # Fire cooldown timer
+        cd_timers = [fn for secs, fn in hass.pending_timers if secs == ctrl.cooldown_seconds]
+        self.assertTrue(cd_timers)
+        cd_timers[0](datetime.now(UTC))
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_OFF)
+        self.assertEqual(hass.states.get("light.kitchen_main").state, "off")
+
+        # 5. Snooze blocks motion triggers
+        await ctrl.async_snooze(minutes=60)
+        self.assertEqual(ctrl.room_state, STATE_SNOOZED)
+        hass.states.set("binary_sensor.kitchen_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_SNOOZED)
+        self.assertEqual(hass.states.get("light.kitchen_main").state, "off")
+
+        await ctrl.async_stop()
+
+    async def test_auto_movie_triggers_on_video_and_ignores_music(self) -> None:
+        hass = FakeHass()
+        hass.area_registry.areas["lounge"] = FakeAreaEntry("lounge", "Lounge")
+        hass.entity_registry.entities = {
+            "binary_sensor.lounge_occ": FakeEntityEntry(
+                "binary_sensor.lounge_occ", "binary_sensor", area_id="lounge", device_class="occupancy"
+            ),
+            "light.lounge_ceiling": FakeEntityEntry(
+                "light.lounge_ceiling", "light", area_id="lounge", original_name="Ceiling"
+            ),
+            "light.lounge_lamp": FakeEntityEntry(
+                "light.lounge_lamp", "light", area_id="lounge", original_name="Floor Lamp"
+            ),
+            "media_player.lounge_tv": FakeEntityEntry(
+                "media_player.lounge_tv", "media_player", area_id="lounge", original_name="Lounge TV"
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -8.0}, fire=False)
+        hass.states.set("binary_sensor.lounge_occ", "on", fire=False)
+        hass.states.set("light.lounge_ceiling", "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+        hass.states.set("light.lounge_lamp", "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+        hass.states.set("media_player.lounge_tv", "idle", fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_lounge",
+            title="Lounge",
+            data={CONF_AREA_ID: "lounge", CONF_NAME: "Lounge"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+        await ctrl.async_manual_turn_on()
+        self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        # Music playback on TV does NOT switch to movie mood
+        hass.states.set("media_player.lounge_tv", "playing", {"media_content_type": "music"})
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        # Video playback DOES switch to movie mood (turning ceiling off, lamp dim)
+        hass.states.set("media_player.lounge_tv", "playing", {"media_content_type": "movie"})
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_MOVIE)
+        self.assertEqual(hass.states.get("light.lounge_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.lounge_lamp").state, "on")
+
+        # Pausing restores previous mood (`auto`)
+        hass.states.set("media_player.lounge_tv", "paused")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        await ctrl.async_stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

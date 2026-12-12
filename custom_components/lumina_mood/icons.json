@@ -1,0 +1,114 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "occupied": {
+        "default": "mdi:motion-sensor",
+        "state": {
+          "off": "mdi:motion-sensor-off"
+        }
+      },
+      "cooldown": {
+        "default": "mdi:timer-sand"
+      },
+      "daylight_sufficient": {
+        "default": "mdi:white-balance-sunny",
+        "state": {
+          "off": "mdi:weather-night"
+        }
+      },
+      "manual_override": {
+        "default": "mdi:hand-back-right"
+      },
+      "snoozed": {
+        "default": "mdi:sleep"
+      }
+    },
+    "button": {
+      "toggle_lights": {
+        "default": "mdi:lightbulb-on-outline"
+      },
+      "previous_mood": {
+        "default": "mdi:undo-variant"
+      },
+      "snooze_one_hour": {
+        "default": "mdi:sleep"
+      },
+      "resume_auto": {
+        "default": "mdi:auto-fix"
+      },
+      "recalibrate_light_offset": {
+        "default": "mdi:tune-variant"
+      }
+    },
+    "number": {
+      "occupancy_hold": {
+        "default": "mdi:timer-outline"
+      },
+      "cooldown_duration": {
+        "default": "mdi:timer-sand"
+      },
+      "dark_threshold": {
+        "default": "mdi:brightness-4"
+      },
+      "bright_threshold": {
+        "default": "mdi:brightness-7"
+      },
+      "min_on_dwell": {
+        "default": "mdi:shield-sun-outline"
+      }
+    },
+    "select": {
+      "mood": {
+        "default": "mdi:palette-outline"
+      }
+    },
+    "sensor": {
+      "lighting_state": {
+        "default": "mdi:lightbulb-auto-outline"
+      },
+      "natural_lux": {
+        "default": "mdi:brightness-6"
+      },
+      "daylight_factor": {
+        "default": "mdi:sun-compass"
+      },
+      "decision_reason": {
+        "default": "mdi:information-outline"
+      },
+      "learned_light_lux": {
+        "default": "mdi:lightbulb-fluorescent-tube-outline"
+      }
+    },
+    "switch": {
+      "automation": {
+        "default": "mdi:lightbulb-auto"
+      },
+      "room_lights": {
+        "default": "mdi:lamps"
+      },
+      "daylight_control": {
+        "default": "mdi:weather-partly-cloudy"
+      },
+      "daylight_harvesting": {
+        "default": "mdi:brightness-auto"
+      },
+      "auto_movie": {
+        "default": "mdi:movie-open-outline"
+      }
+    }
+  },
+  "services": {
+    "set_mood": {
+      "service": "mdi:palette-outline"
+    },
+    "snooze": {
+      "service": "mdi:sleep"
+    },
+    "resume_auto": {
+      "service": "mdi:auto-fix"
+    },
+    "recalibrate": {
+      "service": "mdi:tune-variant"
+    }
+  }
+}

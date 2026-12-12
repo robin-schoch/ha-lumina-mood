@@ -1,0 +1,1263 @@
+"""RoomController orchestrating occupancy, weather-immune daylight, moods, and overrides."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_OFF as HA_STATE_OFF
+from homeassistant.const import STATE_ON as HA_STATE_ON
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_ACCENT_LIGHTS,
+    CONF_AREA_ID,
+    CONF_AUTO_DISCOVER,
+    CONF_EXCLUDED_LIGHTS,
+    CONF_ILLUMINANCE_SENSORS,
+    CONF_MEDIA_PLAYERS,
+    CONF_NAME,
+    CONF_OCCUPANCY_SENSORS,
+    CONF_PRIMARY_LIGHTS,
+    CONF_SECONDARY_LIGHTS,
+    CONF_WEATHER_ENTITY,
+    DEFAULT_BRIGHT_THRESHOLD_LUX,
+    DEFAULT_CIRCADIAN_TICK_SECONDS,
+    DEFAULT_COOLDOWN_SECONDS,
+    DEFAULT_DARK_THRESHOLD_LUX,
+    DEFAULT_HARVEST_BRIGHTNESS_DEADBAND,
+    DEFAULT_HARVEST_MIN_INTERVAL_SECONDS,
+    DEFAULT_HARVEST_TRANSITION_SECONDS,
+    DEFAULT_MIN_ON_DWELL_MINUTES,
+    DEFAULT_OCCUPANCY_HOLD_SECONDS,
+    DEFAULT_SELF_ILLUM_MEASURE_DELAY_SECONDS,
+    DEFAULT_SNOOZE_MINUTES,
+    EVENT_STATE_CHANGED,
+    MOOD_AUTO,
+    MOOD_MOVIE,
+    MOODS_LIST,
+    STATE_COOLDOWN,
+    STATE_MANUAL_OVERRIDE,
+    STATE_OFF,
+    STATE_ON,
+    STATE_SNOOZED,
+    STATE_SUPPRESSED_DAYLIGHT,
+    STORAGE_KEY_PREFIX,
+    STORAGE_VERSION,
+    SUN_ENTITY_ID,
+)
+from .daylight import DaylightConfig, DaylightEngine, DaylightSnapshot
+from .discovery import AreaDevices, discover_area_devices, discover_best_weather_entity
+from .light_engine import LightArbitrator, LightEngine
+from .moods import MoodProfile, resolve_mood_profile
+
+_LOGGER = logging.getLogger(__name__)
+
+ListenerCallback = Callable[[], None]
+
+
+class RoomController:
+    """Zero-click adaptive lighting controller for a single room / HA Area."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        arbitrator: LightArbitrator,
+    ) -> None:
+        """Initialize the room controller."""
+        self.hass = hass
+        self.entry = entry
+        self._arbitrator = arbitrator
+        self._light_engine = LightEngine(hass, entry.entry_id, arbitrator)
+        self._store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, f"{STORAGE_KEY_PREFIX}_{entry.entry_id}"
+        )
+
+        # Config
+        self.area_id: str | None = entry.data.get(CONF_AREA_ID)
+        self.room_name: str = entry.data.get(CONF_NAME) or entry.title or "Room"
+        self.devices = AreaDevices((), (), (), (), (), (), None)
+
+        # User-configurable runtime settings (all active by default for zero-click UX!)
+        self._automation_enabled: bool = True
+        self._daylight_control_enabled: bool = True
+        self._daylight_harvesting_enabled: bool = True
+        self._auto_movie_enabled: bool = True
+        self._occupancy_hold_seconds: float = float(DEFAULT_OCCUPANCY_HOLD_SECONDS)
+        self._cooldown_seconds: float = float(DEFAULT_COOLDOWN_SECONDS)
+        self._dark_threshold_lux: float = DEFAULT_DARK_THRESHOLD_LUX
+        self._bright_threshold_lux: float = DEFAULT_BRIGHT_THRESHOLD_LUX
+        self._min_on_dwell_minutes: float = float(DEFAULT_MIN_ON_DWELL_MINUTES)
+
+        # Mood state
+        self._mood: str = MOOD_AUTO
+        self._previous_mood: str = MOOD_AUTO
+        self._pre_movie_mood: str | None = None
+        self._auto_movie_active: bool = False
+
+        # Occupancy & lighting state machine
+        self._room_state: str = STATE_OFF
+        self._sensor_occupied: bool = False
+        self._manual_override: bool = False
+        self._manual_override_off: bool = False
+        self._snooze_until: datetime | None = None
+
+        # Daylight & harvesting state
+        self._daylight = DaylightEngine(self._build_daylight_config())
+        self._last_applied_brightness_pct: int | None = None
+        self._last_harvest_apply_ts: float = 0.0
+        self._last_applied_kelvin: int | None = None
+        self._pending_calibration_before: tuple[float, float] | None = None
+
+        # Subscriptions / timers
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._hold_timer: CALLBACK_TYPE | None = None
+        self._cooldown_timer: CALLBACK_TYPE | None = None
+        self._snooze_timer: CALLBACK_TYPE | None = None
+        self._calibration_timer: CALLBACK_TYPE | None = None
+        self._listeners: set[ListenerCallback] = set()
+
+    # ------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------
+
+    @property
+    def entry_id(self) -> str:
+        """Return config entry ID."""
+        return self.entry.entry_id
+
+    @property
+    def automation_enabled(self) -> bool:
+        """Return True if room automation is enabled."""
+        return self._automation_enabled
+
+    @property
+    def daylight_control_enabled(self) -> bool:
+        """Return True if daylight suppression is enabled."""
+        return self._daylight_control_enabled
+
+    @property
+    def daylight_harvesting_enabled(self) -> bool:
+        """Return True if smooth daylight harvesting is enabled."""
+        return self._daylight_harvesting_enabled
+
+    @property
+    def auto_movie_enabled(self) -> bool:
+        """Return True if TV playback automatically activates Movie mood."""
+        return self._auto_movie_enabled
+
+    @property
+    def occupancy_hold_seconds(self) -> float:
+        """Seconds to keep full brightness after occupancy clears."""
+        return self._occupancy_hold_seconds
+
+    @property
+    def cooldown_seconds(self) -> float:
+        """Seconds to dim lights before turning off."""
+        return self._cooldown_seconds
+
+    @property
+    def dark_threshold_lux(self) -> float:
+        """Natural lux threshold below which lights turn on."""
+        return self._dark_threshold_lux
+
+    @property
+    def bright_threshold_lux(self) -> float:
+        """Natural lux threshold above which daylight suppresses lights."""
+        return self._bright_threshold_lux
+
+    @property
+    def min_on_dwell_minutes(self) -> float:
+        """Minimum minutes lights stay on during variable weather."""
+        return self._min_on_dwell_minutes
+
+    @property
+    def mood(self) -> str:
+        """Return active mood name."""
+        return self._mood
+
+    @property
+    def previous_mood(self) -> str:
+        """Return previous mood name."""
+        return self._previous_mood
+
+    @property
+    def available_moods(self) -> list[str]:
+        """Return all selectable moods."""
+        return list(MOODS_LIST)
+
+    @property
+    def room_state(self) -> str:
+        """Return current room lighting state."""
+        return self._room_state
+
+    @property
+    def is_occupied(self) -> bool:
+        """Return True if occupancy/motion is currently detected."""
+        return self._sensor_occupied
+
+    @property
+    def is_cooldown(self) -> bool:
+        """Return True if room is in dimmed cooldown warning phase."""
+        return self._room_state == STATE_COOLDOWN
+
+    @property
+    def is_lights_active(self) -> bool:
+        """Return True if room lights are currently commanded ON or in cooldown."""
+        return self._room_state in (STATE_ON, STATE_COOLDOWN)
+
+    @property
+    def is_manual_override(self) -> bool:
+        """Return True if human manual adjustment is currently respected."""
+        return self._manual_override
+
+    @property
+    def is_snoozed(self) -> bool:
+        """Return True if lights are temporarily snoozed/blocked."""
+        if self._snooze_until is None:
+            return False
+        return datetime.now(UTC) < self._snooze_until
+
+    @property
+    def daylight_snapshot(self) -> DaylightSnapshot:
+        """Return latest weather-immune daylight snapshot."""
+        return self._daylight.snapshot
+
+    @property
+    def current_profile(self) -> MoodProfile:
+        """Resolve the current effective MoodProfile."""
+        local_now = dt_util.now()
+        local_hour = local_now.hour + local_now.minute / 60.0
+        return resolve_mood_profile(
+            self._mood,
+            sun_elevation=self._read_sun_elevation(),
+            local_hour=local_hour,
+        )
+
+    @property
+    def diagnostic_attributes(self) -> dict[str, Any]:
+        """Return rich diagnostic attributes for HA dashboard & debugging."""
+        snap = self._daylight.snapshot
+        profile = self.current_profile
+        primary_kelvin = (
+            profile.primary.color_temp_kelvin if profile.primary else None
+        )
+        return {
+            "room_state": self._room_state,
+            "mood": self._mood,
+            "resolved_profile": profile.name,
+            "previous_mood": self._previous_mood,
+            "circadian_kelvin": primary_kelvin,
+            "occupied": self._sensor_occupied,
+            "automation_enabled": self._automation_enabled,
+            "daylight_control_enabled": self._daylight_control_enabled,
+            "daylight_harvesting_enabled": self._daylight_harvesting_enabled,
+            "daylight_sufficient": snap.sufficient,
+            "daylight_factor_pct": round(snap.daylight_factor * 100.0, 1),
+            "harvesting_scale": snap.harvesting_scale,
+            "raw_lux": snap.raw_lux,
+            "natural_lux": snap.natural_lux,
+            "smoothed_natural_lux": snap.smoothed_natural_lux,
+            "estimated_light_lux": snap.estimated_light_lux,
+            "calibration_samples": self._daylight.calibration_samples,
+            "active_dark_threshold_lux": snap.active_dark_threshold,
+            "active_bright_threshold_lux": snap.active_bright_threshold,
+            "solar_factor": snap.solar_factor,
+            "weather_factor": snap.weather_factor,
+            "weather_variability": snap.variability,
+            "pending_daylight_target": snap.pending_target,
+            "pending_remaining_seconds": snap.pending_remaining_s,
+            "dwell_remaining_seconds": snap.dwell_remaining_s,
+            "manual_override": self._manual_override,
+            "snoozed": self.is_snoozed,
+            "snooze_until": (
+                None if self._snooze_until is None else self._snooze_until.isoformat()
+            ),
+            "auto_movie_active": self._auto_movie_active,
+            "occupancy_sensors": list(self.devices.occupancy_sensors),
+            "illuminance_sensors": list(self.devices.illuminance_sensors),
+            "primary_lights": list(self.devices.primary_lights),
+            "secondary_lights": list(self.devices.secondary_lights),
+            "accent_lights": list(self.devices.accent_lights),
+            "media_players": list(self.devices.media_players),
+            "weather_entity": self.devices.weather_entity,
+        }
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def add_listener(self, listener: ListenerCallback) -> CALLBACK_TYPE:
+        """Subscribe an entity callback to controller state changes."""
+        self._listeners.add(listener)
+
+        @callback
+        def _remove() -> None:
+            self._listeners.discard(listener)
+
+        return _remove
+
+    def _notify_listeners(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+    async def async_start(self) -> None:
+        """Load persisted calibration, discover area devices, and attach listeners."""
+        saved = await self._store.async_load()
+        if isinstance(saved, dict):
+            saved_lux = saved.get("estimated_light_lux")
+            if isinstance(saved_lux, (int, float)) and saved_lux > 0:
+                self._daylight = DaylightEngine(
+                    self._build_daylight_config(),
+                    initial_estimated_light_lux=float(saved_lux),
+                )
+
+        self._refresh_devices()
+        self._attach_listeners()
+
+        # Bootstrap initial sensor readings cleanly
+        self._sensor_occupied = self._compute_any_occupancy_on()
+        self._evaluate_daylight(force_immediate=True)
+        self._notify_listeners()
+
+    async def async_stop(self) -> None:
+        """Detach all listeners, cancel timers, and release arbitrator claims."""
+        self._clear_all_timers()
+        self._detach_listeners()
+        self._arbitrator.release_all_for_owner(self.entry_id)
+
+    def _refresh_devices(self) -> None:
+        """Merge zero-click Area discovery with any optional user overrides."""
+        opts = {**self.entry.data, **self.entry.options}
+        excluded = set(opts.get(CONF_EXCLUDED_LIGHTS) or ())
+        auto_discover = opts.get(CONF_AUTO_DISCOVER, True)
+
+        discovered = (
+            discover_area_devices(self.hass, self.area_id, excluded_lights=excluded)
+            if auto_discover
+            else AreaDevices(
+                (), (), (), (), (), (), discover_best_weather_entity(self.hass)
+            )
+        )
+
+        def _pick_list(key: str, fallback: tuple[str, ...]) -> tuple[str, ...]:
+            override = opts.get(key)
+            if override is not None and len(override) > 0:
+                return tuple(eid for eid in override if eid not in excluded)
+            return fallback
+
+        weather_override = opts.get(CONF_WEATHER_ENTITY)
+        weather_entity = (
+            weather_override
+            if isinstance(weather_override, str) and weather_override
+            else discovered.weather_entity
+        )
+
+        self.devices = AreaDevices(
+            occupancy_sensors=_pick_list(
+                CONF_OCCUPANCY_SENSORS, discovered.occupancy_sensors
+            ),
+            illuminance_sensors=_pick_list(
+                CONF_ILLUMINANCE_SENSORS, discovered.illuminance_sensors
+            ),
+            primary_lights=_pick_list(CONF_PRIMARY_LIGHTS, discovered.primary_lights),
+            secondary_lights=_pick_list(
+                CONF_SECONDARY_LIGHTS, discovered.secondary_lights
+            ),
+            accent_lights=_pick_list(CONF_ACCENT_LIGHTS, discovered.accent_lights),
+            media_players=_pick_list(CONF_MEDIA_PLAYERS, discovered.media_players),
+            weather_entity=weather_entity,
+        )
+
+    def _attach_listeners(self) -> None:
+        self._detach_listeners()
+
+        if self.devices.occupancy_sensors:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    list(self.devices.occupancy_sensors),
+                    self._async_on_occupancy_event,
+                )
+            )
+
+        if self.devices.illuminance_sensors:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    list(self.devices.illuminance_sensors),
+                    self._async_on_illuminance_event,
+                )
+            )
+
+        daylight_context_entities: list[str] = [SUN_ENTITY_ID]
+        if self.devices.weather_entity:
+            daylight_context_entities.append(self.devices.weather_entity)
+        self._unsubs.append(
+            async_track_state_change_event(
+                self.hass,
+                daylight_context_entities,
+                self._async_on_daylight_context_event,
+            )
+        )
+
+        if self.devices.all_lights:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    list(self.devices.all_lights),
+                    self._async_on_managed_light_event,
+                )
+            )
+
+        if self.devices.media_players:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    list(self.devices.media_players),
+                    self._async_on_media_player_event,
+                )
+            )
+
+        # Periodic 60s tick for smooth circadian shift, pending daylight timers & harvesting
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass,
+                self._async_periodic_tick,
+                timedelta(seconds=DEFAULT_CIRCADIAN_TICK_SECONDS),
+            )
+        )
+
+        # Dynamic zero-click re-discovery if devices/entities move into/out of this Area
+        if self.area_id:
+            self._unsubs.append(
+                self.hass.bus.async_listen(
+                    er.EVENT_ENTITY_REGISTRY_UPDATED,
+                    self._async_on_registry_updated,
+                )
+            )
+            self._unsubs.append(
+                self.hass.bus.async_listen(
+                    dr.EVENT_DEVICE_REGISTRY_UPDATED,
+                    self._async_on_registry_updated,
+                )
+            )
+
+    def _detach_listeners(self) -> None:
+        while self._unsubs:
+            unsub = self._unsubs.pop()
+            unsub()
+
+    def _clear_all_timers(self) -> None:
+        for attr in (
+            "_hold_timer",
+            "_cooldown_timer",
+            "_snooze_timer",
+            "_calibration_timer",
+        ):
+            timer = getattr(self, attr)
+            if timer is not None:
+                timer()
+                setattr(self, attr, None)
+
+    def _clear_hold_timer(self) -> None:
+        if self._hold_timer is not None:
+            self._hold_timer()
+            self._hold_timer = None
+
+    def _clear_cooldown_timer(self) -> None:
+        if self._cooldown_timer is not None:
+            self._cooldown_timer()
+            self._cooldown_timer = None
+
+    # ------------------------------------------------------------------
+    # Public Controls (Entities & Services)
+    # ------------------------------------------------------------------
+
+    async def async_set_automation_enabled(self, enabled: bool) -> None:
+        """Enable or disable automatic room lighting."""
+        self._automation_enabled = enabled
+        if not enabled:
+            self._clear_hold_timer()
+            self._clear_cooldown_timer()
+        else:
+            await self._async_reconcile(reason="automation_enabled")
+        self._notify_listeners()
+
+    async def async_set_daylight_control_enabled(self, enabled: bool) -> None:
+        """Enable or disable daylight suppression."""
+        self._daylight_control_enabled = enabled
+        await self._async_reconcile(reason="daylight_toggle")
+        self._notify_listeners()
+
+    async def async_set_daylight_harvesting_enabled(self, enabled: bool) -> None:
+        """Enable or disable continuous daylight brightness harvesting."""
+        self._daylight_harvesting_enabled = enabled
+        self._daylight.update_config(self._build_daylight_config())
+        self._evaluate_daylight(force_immediate=False)
+        if self.is_lights_active and not self._manual_override:
+            await self._async_apply_current_lighting(force_apply=True)
+        self._notify_listeners()
+
+    async def async_set_auto_movie_enabled(self, enabled: bool) -> None:
+        """Enable or disable automatic TV movie mood."""
+        self._auto_movie_enabled = enabled
+        if not enabled and self._auto_movie_active:
+            self._auto_movie_active = False
+            if self._pre_movie_mood:
+                await self.async_set_mood(self._pre_movie_mood)
+                self._pre_movie_mood = None
+        self._notify_listeners()
+
+    def set_occupancy_hold_seconds(self, seconds: float) -> None:
+        """Update occupancy hold duration."""
+        self._occupancy_hold_seconds = max(0.0, float(seconds))
+        self._notify_listeners()
+
+    def set_cooldown_seconds(self, seconds: float) -> None:
+        """Update cooldown dimming duration."""
+        self._cooldown_seconds = max(0.0, float(seconds))
+        self._notify_listeners()
+
+    async def async_set_dark_threshold_lux(self, lux: float) -> None:
+        """Update natural dark threshold."""
+        self._dark_threshold_lux = max(0.0, float(lux))
+        self._daylight.update_config(self._build_daylight_config())
+        self._evaluate_daylight(force_immediate=True)
+        await self._async_reconcile(reason="threshold_updated")
+        self._notify_listeners()
+
+    async def async_set_bright_threshold_lux(self, lux: float) -> None:
+        """Update natural bright threshold."""
+        self._bright_threshold_lux = max(self._dark_threshold_lux + 20.0, float(lux))
+        self._daylight.update_config(self._build_daylight_config())
+        self._evaluate_daylight(force_immediate=True)
+        await self._async_reconcile(reason="threshold_updated")
+        self._notify_listeners()
+
+    async def async_set_min_on_dwell_minutes(self, minutes: float) -> None:
+        """Update minimum on-dwell minutes."""
+        self._min_on_dwell_minutes = max(0.0, float(minutes))
+        self._daylight.update_config(self._build_daylight_config())
+        self._evaluate_daylight(force_immediate=False)
+        self._notify_listeners()
+
+    async def async_set_mood(self, mood: str) -> None:
+        """Switch to a named mood (clears manual override so user intent takes effect)."""
+        if mood not in MOODS_LIST:
+            _LOGGER.warning("Ignoring unknown mood '%s'", mood)
+            return
+        if mood != self._mood:
+            self._previous_mood = self._mood
+            self._mood = mood
+        self._manual_override = False
+        self._manual_override_off = False
+        if self.is_lights_active:
+            await self._async_apply_current_lighting(
+                reroll_gradients=True, force_apply=True
+            )
+        self._notify_listeners()
+
+    async def async_previous_mood(self) -> None:
+        """Revert to the previous mood."""
+        await self.async_set_mood(self._previous_mood)
+
+    async def async_manual_turn_on(self) -> None:
+        """Explicitly turn on room lights via Lumina switch/button."""
+        self._clear_snooze_internal()
+        self._manual_override = False
+        self._manual_override_off = False
+        self._clear_hold_timer()
+        self._clear_cooldown_timer()
+        await self._async_activate_on(bypass_daylight=True)
+        if not self._sensor_occupied:
+            # Keep manually turned-on lights on for a generous hold window if unoccupied
+            hold = max(self._occupancy_hold_seconds, 120.0)
+            self._start_hold_timer(hold)
+        self._notify_listeners()
+
+    async def async_manual_turn_off(self) -> None:
+        """Explicitly turn off room lights via Lumina switch/button."""
+        self._clear_hold_timer()
+        self._clear_cooldown_timer()
+        await self._async_turn_off_room(force=True, target_state=STATE_OFF)
+        if self._sensor_occupied:
+            # Respect user turning lights off while still in the room!
+            self._manual_override = True
+            self._manual_override_off = True
+            self._room_state = STATE_MANUAL_OVERRIDE
+        self._notify_listeners()
+
+    async def async_toggle_lights(self) -> None:
+        """Toggle room lights on/off."""
+        if self.is_lights_active:
+            await self.async_manual_turn_off()
+        else:
+            await self.async_manual_turn_on()
+
+    async def async_snooze(self, minutes: float = DEFAULT_SNOOZE_MINUTES) -> None:
+        """Block automatic lighting and turn off room lights for `minutes`."""
+        seconds = max(60.0, float(minutes) * 60.0)
+        self._clear_snooze_internal()
+        self._clear_hold_timer()
+        self._clear_cooldown_timer()
+        self._snooze_until = datetime.now(UTC) + timedelta(seconds=seconds)
+        self._snooze_timer = async_call_later(
+            self.hass,
+            seconds,
+            self._async_on_snooze_expired,
+        )
+        self._manual_override = False
+        self._manual_override_off = False
+        await self._async_turn_off_room(force=True, target_state=STATE_SNOOZED)
+        self._notify_listeners()
+
+    async def async_resume_auto(self) -> None:
+        """Clear any manual override or snooze and immediately resume automation."""
+        self._clear_snooze_internal()
+        self._manual_override = False
+        self._manual_override_off = False
+        await self._async_reconcile(reason="resume_auto")
+        self._notify_listeners()
+
+    async def async_recalibrate(self) -> None:
+        """Reset learned artificial lux offset and persist."""
+        self._daylight.reset_calibration()
+        await self._store.async_save({"estimated_light_lux": 0.0})
+        self._evaluate_daylight(force_immediate=False)
+        self._notify_listeners()
+
+    # ------------------------------------------------------------------
+    # Event Handlers
+    # ------------------------------------------------------------------
+
+    @callback
+    def _async_on_occupancy_event(self, event: Event) -> None:
+        self.hass.async_create_task(self._async_handle_occupancy_change())
+
+    async def _async_handle_occupancy_change(self) -> None:
+        occupied_now = self._compute_any_occupancy_on()
+        self._sensor_occupied = occupied_now
+
+        if not self._automation_enabled:
+            self._notify_listeners()
+            return
+
+        if occupied_now:
+            self._clear_hold_timer()
+            self._clear_cooldown_timer()
+            if self.is_snoozed:
+                self._room_state = STATE_SNOOZED
+                self._notify_listeners()
+                return
+            if self._manual_override:
+                self._notify_listeners()
+                return
+
+            if self._should_suppress_for_daylight():
+                self._room_state = STATE_SUPPRESSED_DAYLIGHT
+                self._notify_listeners()
+                return
+
+            if self._room_state != STATE_ON:
+                await self._async_activate_on(bypass_daylight=False)
+            self._notify_listeners()
+        else:
+            # All occupancy sensors cleared -> start hold timer before cooldown
+            if self.is_lights_active or self._manual_override:
+                self._start_hold_timer(self._occupancy_hold_seconds)
+            elif self._room_state == STATE_SUPPRESSED_DAYLIGHT:
+                self._room_state = STATE_OFF
+            self._notify_listeners()
+
+    @callback
+    def _async_on_illuminance_event(self, event: Event) -> None:
+        self.hass.async_create_task(self._async_handle_daylight_update())
+
+    @callback
+    def _async_on_daylight_context_event(self, event: Event) -> None:
+        # CRITICAL: Weather and sun updates NEVER pass force_immediate=True!
+        # They feed smoothly through the low-pass filter, hysteresis, and dwell engine.
+        self.hass.async_create_task(self._async_handle_daylight_update())
+
+    async def _async_handle_daylight_update(self) -> None:
+        prev_sufficient = self._daylight.snapshot.sufficient
+        snap = self._evaluate_daylight(force_immediate=False)
+
+        if not self._automation_enabled or self.is_snoozed or self._manual_override:
+            self._notify_listeners()
+            return
+
+        if snap.sufficient != prev_sufficient:
+            await self._async_reconcile(reason="daylight_state_changed")
+        elif self.is_lights_active and self._daylight_harvesting_enabled:
+            await self._async_maybe_apply_harvesting()
+
+        self._notify_listeners()
+
+    @callback
+    def _async_on_managed_light_event(self, event: Event) -> None:
+        entity_id = event.data.get("entity_id")
+        new_state = event.data.get("new_state")
+        old_state = event.data.get("old_state")
+        if not entity_id or new_state is None or old_state is None:
+            return
+        if new_state.state in ("unavailable", "unknown"):
+            return
+
+        # Ignore our own service calls!
+        ctx_id = event.context.id if event.context else None
+        user_id = getattr(event.context, "user_id", None) if event.context else None
+        if self._arbitrator.is_own_event(
+            ctx_id, entity_id, new_state=new_state.state, user_id=user_id
+        ):
+            return
+
+        # Detect meaningful human interaction (state flip or manual brightness/color change)
+        state_changed = new_state.state != old_state.state
+        brightness_changed = (
+            new_state.state == HA_STATE_ON
+            and old_state.state == HA_STATE_ON
+            and abs(
+                (new_state.attributes.get("brightness") or 0)
+                - (old_state.attributes.get("brightness") or 0)
+            )
+            >= 15
+        )
+        if not (state_changed or brightness_changed):
+            return
+
+        self.hass.async_create_task(
+            self._async_handle_manual_light_change(entity_id, new_state.state)
+        )
+
+    async def _async_handle_manual_light_change(
+        self, entity_id: str, new_state_str: str
+    ) -> None:
+        if not self._automation_enabled:
+            return
+
+        if new_state_str == HA_STATE_OFF and self.is_lights_active:
+            # Check if ALL managed lights are now off -> user turned off the room!
+            any_still_on = any(
+                (st := self.hass.states.get(lid)) is not None
+                and st.state == HA_STATE_ON
+                for lid in self.devices.all_lights
+            )
+            if not any_still_on:
+                _LOGGER.debug(
+                    "%s: manual off detected via %s; entering manual override",
+                    self.room_name,
+                    entity_id,
+                )
+                self._clear_hold_timer()
+                self._clear_cooldown_timer()
+                self._arbitrator.release_all_for_owner(self.entry_id)
+                self._daylight.set_lights_state(
+                    lights_on=False, brightness_fraction=0.0, now=time.monotonic()
+                )
+                self._manual_override = True
+                self._manual_override_off = True
+                self._room_state = STATE_MANUAL_OVERRIDE
+                if not self._sensor_occupied:
+                    self._start_hold_timer(self._occupancy_hold_seconds)
+                self._notify_listeners()
+                return
+
+        if new_state_str == HA_STATE_ON and (
+            self.is_lights_active or self._room_state == STATE_SUPPRESSED_DAYLIGHT
+        ):
+            _LOGGER.debug(
+                "%s: manual light adjustment detected on %s; pausing auto adjustments",
+                self.room_name,
+                entity_id,
+            )
+            self._manual_override = True
+            self._manual_override_off = False
+            self._room_state = STATE_MANUAL_OVERRIDE
+            if not self._sensor_occupied:
+                self._start_hold_timer(self._occupancy_hold_seconds)
+            self._notify_listeners()
+
+    @callback
+    def _async_on_media_player_event(self, event: Event) -> None:
+        if not self._auto_movie_enabled or not self._automation_enabled:
+            return
+        self.hass.async_create_task(self._async_handle_media_change())
+
+    async def _async_handle_media_change(self) -> None:
+        any_tv_playing = False
+        for mp_id in self.devices.media_players:
+            st = self.hass.states.get(mp_id)
+            if st is None or st.state != "playing":
+                continue
+            # Ignore pure music playback on a TV/receiver if media_content_type is music
+            content_type = str(st.attributes.get("media_content_type") or "").lower()
+            if content_type in ("music", "podcast", "playlist", "track"):
+                continue
+            any_tv_playing = True
+            break
+
+        # Only trigger auto-movie when it's not bright midday
+        sun_elev = self._read_sun_elevation()
+        dusk_or_dark = (
+            not self._daylight.snapshot.sufficient
+            or (sun_elev is not None and sun_elev < 12.0)
+        )
+
+        if any_tv_playing and dusk_or_dark and not self._auto_movie_active:
+            if self._mood != MOOD_MOVIE:
+                self._pre_movie_mood = self._mood
+                self._auto_movie_active = True
+                await self.async_set_mood(MOOD_MOVIE)
+        elif not any_tv_playing and self._auto_movie_active:
+            self._auto_movie_active = False
+            restore = self._pre_movie_mood or MOOD_AUTO
+            self._pre_movie_mood = None
+            if self._mood == MOOD_MOVIE:
+                await self.async_set_mood(restore)
+
+    @callback
+    def _async_periodic_tick(self, _now: datetime) -> None:
+        self.hass.async_create_task(self._async_handle_periodic_tick())
+
+    async def _async_handle_periodic_tick(self) -> None:
+        prev_sufficient = self._daylight.snapshot.sufficient
+        snap = self._evaluate_daylight(force_immediate=False)
+
+        if not self._automation_enabled or self.is_snoozed or self._manual_override:
+            self._notify_listeners()
+            return
+
+        if snap.sufficient != prev_sufficient:
+            await self._async_reconcile(reason="daylight_stability_completed")
+        elif self.is_lights_active:
+            # Smooth circadian color temperature drift in `auto` mood or harvesting update
+            await self._async_maybe_apply_harvesting(check_circadian=True)
+
+        self._notify_listeners()
+
+    @callback
+    def _async_on_registry_updated(self, event: Event) -> None:
+        self._refresh_devices()
+        self._attach_listeners()
+        self._notify_listeners()
+
+    # ------------------------------------------------------------------
+    # Timers
+    # ------------------------------------------------------------------
+
+    def _start_hold_timer(self, seconds: float) -> None:
+        self._clear_hold_timer()
+        if seconds <= 0:
+            self.hass.async_create_task(self._async_enter_cooldown())
+            return
+        self._hold_timer = async_call_later(
+            self.hass, seconds, self._async_on_hold_expired
+        )
+
+    @callback
+    def _async_on_hold_expired(self, _now: datetime) -> None:
+        self._hold_timer = None
+        self.hass.async_create_task(self._async_enter_cooldown())
+
+    async def _async_enter_cooldown(self) -> None:
+        if self._sensor_occupied:
+            return
+        if self._manual_override and self._manual_override_off:
+            # Room vacated -> cleanly clear manual override so next entry works!
+            self._manual_override = False
+            self._manual_override_off = False
+            self._room_state = STATE_OFF
+            self._notify_listeners()
+            return
+
+        if self._cooldown_seconds <= 0:
+            await self._async_finish_cooldown()
+            return
+
+        self._room_state = STATE_COOLDOWN
+        self._manual_override = False
+        if not self._should_suppress_for_daylight():
+            profile = self.current_profile.for_cooldown()
+            await self._light_engine.apply_profile(
+                profile,
+                primary_lights=self.devices.primary_lights,
+                secondary_lights=self.devices.secondary_lights,
+                accent_lights=self.devices.accent_lights,
+                reroll_gradients=False,
+            )
+            self._daylight.set_lights_state(
+                lights_on=True,
+                brightness_fraction=profile.mean_brightness_fraction(),
+                now=time.monotonic(),
+            )
+            self._fire_event(STATE_COOLDOWN)
+
+        self._clear_cooldown_timer()
+        self._cooldown_timer = async_call_later(
+            self.hass,
+            self._cooldown_seconds,
+            self._async_on_cooldown_expired,
+        )
+        self._notify_listeners()
+
+    @callback
+    def _async_on_cooldown_expired(self, _now: datetime) -> None:
+        self._cooldown_timer = None
+        self.hass.async_create_task(self._async_finish_cooldown())
+
+    async def _async_finish_cooldown(self) -> None:
+        if self._sensor_occupied:
+            return
+        self._manual_override = False
+        self._manual_override_off = False
+        await self._async_turn_off_room(force=False, target_state=STATE_OFF)
+        self._notify_listeners()
+
+    @callback
+    def _async_on_snooze_expired(self, _now: datetime) -> None:
+        self._snooze_timer = None
+        self._snooze_until = None
+        self.hass.async_create_task(self._async_reconcile(reason="snooze_expired"))
+
+    def _clear_snooze_internal(self) -> None:
+        if self._snooze_timer is not None:
+            self._snooze_timer()
+            self._snooze_timer = None
+        self._snooze_until = None
+
+    # ------------------------------------------------------------------
+    # Internal Reconciliation & Self-Illumination Calibration
+    # ------------------------------------------------------------------
+
+    async def _async_reconcile(self, *, reason: str) -> None:
+        _LOGGER.debug("%s: reconciling state (%s)", self.room_name, reason)
+        if not self._automation_enabled:
+            return
+        if self.is_snoozed:
+            self._room_state = STATE_SNOOZED
+            return
+        if self._manual_override:
+            return
+
+        if self._sensor_occupied:
+            if self._should_suppress_for_daylight():
+                if self.is_lights_active:
+                    await self._async_turn_off_room(
+                        force=False,
+                        target_state=STATE_SUPPRESSED_DAYLIGHT,
+                        transition=6.0,
+                    )
+                else:
+                    self._room_state = STATE_SUPPRESSED_DAYLIGHT
+            else:
+                if not self.is_lights_active:
+                    await self._async_activate_on(bypass_daylight=False)
+                else:
+                    await self._async_apply_current_lighting(force_apply=False)
+        else:
+            if self._room_state == STATE_SUPPRESSED_DAYLIGHT:
+                self._room_state = STATE_OFF
+
+    async def _async_activate_on(self, *, bypass_daylight: bool) -> None:
+        if not bypass_daylight and self._should_suppress_for_daylight():
+            self._room_state = STATE_SUPPRESSED_DAYLIGHT
+            return
+
+        was_off = not self.is_lights_active
+        lux_before = self._read_raw_lux()
+
+        self._room_state = STATE_ON
+        profile = await self._async_apply_current_lighting(
+            reroll_gradients=was_off, force_apply=True
+        )
+        self._fire_event(STATE_ON)
+
+        if was_off and lux_before is not None:
+            self._schedule_self_illumination_measurement(
+                lux_before=lux_before,
+                brightness_before=0.0,
+                brightness_after=profile.mean_brightness_fraction(),
+            )
+
+    async def _async_turn_off_room(
+        self,
+        *,
+        force: bool,
+        target_state: str,
+        transition: float = 2.5,
+    ) -> None:
+        was_on = self.is_lights_active
+        lux_before = self._read_raw_lux()
+        prev_brightness = (
+            (self._last_applied_brightness_pct or 0) / 100.0 if was_on else 0.0
+        )
+
+        self._room_state = target_state
+        self._last_applied_brightness_pct = None
+        self._last_applied_kelvin = None
+        await self._light_engine.turn_off_lights(
+            self.devices.all_lights, force=force, transition=transition
+        )
+        self._daylight.set_lights_state(
+            lights_on=False, brightness_fraction=0.0, now=time.monotonic()
+        )
+        self._fire_event(target_state)
+
+        if was_on and lux_before is not None and prev_brightness >= 0.25:
+            self._schedule_self_illumination_measurement(
+                lux_before=lux_before,
+                brightness_before=prev_brightness,
+                brightness_after=0.0,
+            )
+
+    async def _async_apply_current_lighting(
+        self,
+        *,
+        reroll_gradients: bool = False,
+        force_apply: bool = False,
+    ) -> MoodProfile:
+        profile = self.current_profile
+        if self._room_state == STATE_COOLDOWN:
+            profile = profile.for_cooldown()
+        elif (
+            self._daylight_control_enabled
+            and self._daylight_harvesting_enabled
+            and profile.allow_daylight_suppression
+        ):
+            profile = profile.with_harvesting(
+                self._daylight.snapshot.harvesting_scale,
+                transition=(
+                    DEFAULT_HARVEST_TRANSITION_SECONDS
+                    if not force_apply
+                    else 2.5
+                ),
+            )
+
+        mean_pct = round(profile.mean_brightness_fraction() * 100)
+        primary_kelvin = profile.primary.color_temp_kelvin if profile.primary else None
+
+        await self._light_engine.apply_profile(
+            profile,
+            primary_lights=self.devices.primary_lights,
+            secondary_lights=self.devices.secondary_lights,
+            accent_lights=self.devices.accent_lights,
+            reroll_gradients=reroll_gradients,
+        )
+        self._last_applied_brightness_pct = mean_pct
+        self._last_applied_kelvin = primary_kelvin
+        self._last_harvest_apply_ts = time.monotonic()
+        self._daylight.set_lights_state(
+            lights_on=True,
+            brightness_fraction=profile.mean_brightness_fraction(),
+            now=time.monotonic(),
+        )
+        return profile
+
+    async def _async_maybe_apply_harvesting(
+        self, *, check_circadian: bool = False
+    ) -> None:
+        """Apply smooth harvesting / circadian drift only when delta exceeds deadband."""
+        now = time.monotonic()
+        if (now - self._last_harvest_apply_ts) < DEFAULT_HARVEST_MIN_INTERVAL_SECONDS:
+            return
+
+        profile = self.current_profile
+        if self._room_state == STATE_COOLDOWN:
+            return
+        if (
+            self._daylight_control_enabled
+            and self._daylight_harvesting_enabled
+            and profile.allow_daylight_suppression
+        ):
+            profile = profile.with_harvesting(
+                self._daylight.snapshot.harvesting_scale,
+                transition=DEFAULT_HARVEST_TRANSITION_SECONDS,
+            )
+
+        target_pct = round(profile.mean_brightness_fraction() * 100)
+        target_kelvin = profile.primary.color_temp_kelvin if profile.primary else None
+
+        brightness_delta = (
+            abs(target_pct - self._last_applied_brightness_pct)
+            if self._last_applied_brightness_pct is not None
+            else 100
+        )
+        kelvin_delta = (
+            abs(target_kelvin - self._last_applied_kelvin)
+            if check_circadian
+            and target_kelvin is not None
+            and self._last_applied_kelvin is not None
+            else 0
+        )
+
+        if brightness_delta >= DEFAULT_HARVEST_BRIGHTNESS_DEADBAND or kelvin_delta >= 120:
+            await self._async_apply_current_lighting(
+                reroll_gradients=False, force_apply=False
+            )
+
+    def _schedule_self_illumination_measurement(
+        self,
+        *,
+        lux_before: float,
+        brightness_before: float,
+        brightness_after: float,
+    ) -> None:
+        if self._calibration_timer is not None:
+            self._calibration_timer()
+            self._calibration_timer = None
+        self._pending_calibration_before = (lux_before, brightness_before)
+
+        @callback
+        def _measure(_now: datetime) -> None:
+            self._calibration_timer = None
+            self.hass.async_create_task(
+                self._async_complete_calibration(
+                    lux_before=lux_before,
+                    brightness_before=brightness_before,
+                    brightness_after=brightness_after,
+                )
+            )
+
+        self._calibration_timer = async_call_later(
+            self.hass,
+            DEFAULT_SELF_ILLUM_MEASURE_DELAY_SECONDS,
+            _measure,
+        )
+
+    async def _async_complete_calibration(
+        self,
+        *,
+        lux_before: float,
+        brightness_before: float,
+        brightness_after: float,
+    ) -> None:
+        lux_after = self._read_raw_lux()
+        if lux_after is None:
+            return
+        updated = self._daylight.record_light_transition_calibration(
+            lux_before=lux_before,
+            lux_after=lux_after,
+            brightness_before=brightness_before,
+            brightness_after=brightness_after,
+        )
+        if updated is not None:
+            _LOGGER.debug(
+                "%s: calibrated artificial light offset -> %.1f lx",
+                self.room_name,
+                updated,
+            )
+            await self._store.async_save({"estimated_light_lux": round(updated, 2)})
+            self._evaluate_daylight(force_immediate=False)
+            self._notify_listeners()
+
+    # ------------------------------------------------------------------
+    # Sensor Readers & Helpers
+    # ------------------------------------------------------------------
+
+    def _build_daylight_config(self) -> DaylightConfig:
+        return DaylightConfig(
+            dark_threshold_lux=self._dark_threshold_lux,
+            bright_threshold_lux=self._bright_threshold_lux,
+            min_on_dwell_seconds=self._min_on_dwell_minutes * 60.0,
+            daylight_harvesting=self._daylight_harvesting_enabled,
+        )
+
+    def _should_suppress_for_daylight(self) -> bool:
+        if not self._daylight_control_enabled:
+            return False
+        if not self.current_profile.allow_daylight_suppression:
+            return False
+        return self._daylight.snapshot.sufficient
+
+    def _evaluate_daylight(self, *, force_immediate: bool) -> DaylightSnapshot:
+        return self._daylight.update_environment(
+            now=time.monotonic(),
+            raw_lux=self._read_raw_lux(),
+            sun_elevation=self._read_sun_elevation(),
+            cloud_coverage=self._read_cloud_coverage(),
+            weather_condition=self._read_weather_condition(),
+            force_immediate=force_immediate,
+        )
+
+    def _compute_any_occupancy_on(self) -> bool:
+        for sensor_id in self.devices.occupancy_sensors:
+            st = self.hass.states.get(sensor_id)
+            if st is not None and st.state == HA_STATE_ON:
+                return True
+        return False
+
+    def _read_raw_lux(self) -> float | None:
+        readings: list[float] = []
+        for sensor_id in self.devices.illuminance_sensors:
+            st = self.hass.states.get(sensor_id)
+            if st is None:
+                continue
+            try:
+                val = float(st.state)
+            except (TypeError, ValueError):
+                continue
+            if val >= 0:
+                readings.append(val)
+        if not readings:
+            return None
+        readings.sort()
+        mid = len(readings) // 2
+        return readings[mid]
+
+    def _read_sun_elevation(self) -> float | None:
+        sun = self.hass.states.get(SUN_ENTITY_ID)
+        if sun is None:
+            return None
+        raw = sun.attributes.get("elevation")
+        try:
+            return None if raw is None else float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _read_cloud_coverage(self) -> float | None:
+        if not self.devices.weather_entity:
+            return None
+        weather = self.hass.states.get(self.devices.weather_entity)
+        if weather is None:
+            return None
+        raw = weather.attributes.get("cloud_coverage")
+        try:
+            return None if raw is None else float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _read_weather_condition(self) -> str | None:
+        if not self.devices.weather_entity:
+            return None
+        weather = self.hass.states.get(self.devices.weather_entity)
+        if weather is None or weather.state in ("unavailable", "unknown"):
+            return None
+        return weather.state
+
+    def _fire_event(self, state: str) -> None:
+        self.hass.bus.async_fire(
+            EVENT_STATE_CHANGED,
+            {
+                "entry_id": self.entry_id,
+                "room": self.room_name,
+                "area_id": self.area_id,
+                "state": state,
+                "mood": self._mood,
+            },
+        )

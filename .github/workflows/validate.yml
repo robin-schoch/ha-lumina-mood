@@ -1,0 +1,55 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: Unit Tests & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Bytecode & JSON validation
+        run: |
+          python3 -m py_compile custom_components/lumina_mood/*.py
+          python3 -m json.tool hacs.json >/dev/null
+          python3 -m json.tool custom_components/lumina_mood/manifest.json >/dev/null
+          python3 -m json.tool custom_components/lumina_mood/strings.json >/dev/null
+          python3 -m json.tool custom_components/lumina_mood/translations/en.json >/dev/null
+          python3 -m json.tool custom_components/lumina_mood/icons.json >/dev/null
+
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Hassfest
+        uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run HACS Action
+        uses: hacs/action@main
+        with:
+          category: integration
