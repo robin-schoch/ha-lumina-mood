@@ -134,6 +134,7 @@ def _install_ha_stubs() -> None:
         OCCUPANCY = "occupancy"
         MOTION = "motion"
         PRESENCE = "presence"
+        DOOR = "door"
         LIGHT = "light"
 
     bs.BinarySensorDeviceClass = BinarySensorDeviceClass
@@ -157,6 +158,10 @@ def _install_ha_stubs() -> None:
 
     ar = _mod("homeassistant.helpers.area_registry")
     ar.async_get = lambda hass: hass.area_registry
+
+    lr = _mod("homeassistant.helpers.label_registry")
+    lr.EVENT_LABEL_REGISTRY_UPDATED = "label_registry_updated"
+    lr.async_get = lambda hass: hass.label_registry
 
     ev = _mod("homeassistant.helpers.event")
 
@@ -240,12 +245,14 @@ class FakeEntityEntry:
     platform: str = "hue"
     disabled_by: str | None = None
     hidden_by: str | None = None
+    labels: set[str] = field(default_factory=set)
 
 
 @dataclass
 class FakeDeviceEntry:
     id: str
     area_id: str | None = None
+    labels: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -254,14 +261,24 @@ class FakeAreaEntry:
     name: str
 
 
+@dataclass
+class FakeLabelEntry:
+    label_id: str
+    name: str
+
+
 class FakeRegistry:
     def __init__(self) -> None:
         self.entities: dict[str, FakeEntityEntry] = {}
         self.devices: dict[str, FakeDeviceEntry] = {}
         self.areas: dict[str, FakeAreaEntry] = {}
+        self.labels: dict[str, FakeLabelEntry] = {}
 
     def async_get_area(self, area_id: str) -> FakeAreaEntry | None:
         return self.areas.get(area_id)
+
+    def async_get_label(self, label_id: str) -> FakeLabelEntry | None:
+        return self.labels.get(label_id)
 
 
 class FakeStates:
@@ -346,6 +363,7 @@ class FakeHass:
         self.entity_registry = FakeRegistry()
         self.device_registry = FakeRegistry()
         self.area_registry = FakeRegistry()
+        self.label_registry = FakeRegistry()
         self._state_listeners: list[tuple[set[str], Any]] = []
         self.pending_timers: list[tuple[float, Any]] = []
         self._tasks: list[asyncio.Task[Any]] = []
@@ -751,6 +769,131 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         await hass.flush_tasks()
         self.assertTrue(ctrl.is_occupied)
         self.assertEqual(ctrl.room_state, STATE_ON)
+
+        await ctrl.async_stop()
+
+    async def test_ha_labels_override_light_roles_and_exclude_entities(self) -> None:
+        """HA Labels override name heuristics for lights and skip ignored entities."""
+        hass = FakeHass()
+        hass.area_registry.areas["office"] = FakeAreaEntry("office", "Office")
+        hass.label_registry.labels = {
+            "lbl_acc": FakeLabelEntry("lbl_acc", "Lumina Accent"),
+            "lbl_pri": FakeLabelEntry("lbl_pri", "Lumina Primary"),
+            "lbl_ign": FakeLabelEntry("lbl_ign", "Lumina Ignore"),
+        }
+        hass.device_registry.devices["dev_lamp"] = FakeDeviceEntry(
+            "dev_lamp", "office", labels={"lbl_pri"}
+        )
+        hass.entity_registry.entities = {
+            # Normally primary by name, forced to accent via entity label
+            "light.office_ceiling": FakeEntityEntry(
+                "light.office_ceiling",
+                "light",
+                area_id="office",
+                original_name="Ceiling",
+                labels={"lbl_acc"},
+            ),
+            # Normally secondary by keyword ("lamp"), forced to primary via device label
+            "light.office_desk_lamp": FakeEntityEntry(
+                "light.office_desk_lamp",
+                "light",
+                device_id="dev_lamp",
+                original_name="Desk Lamp",
+            ),
+            # Excluded via label
+            "light.office_printer_led": FakeEntityEntry(
+                "light.office_printer_led",
+                "light",
+                area_id="office",
+                original_name="Printer Light",
+                labels={"lbl_ign"},
+            ),
+            # Room entry door (discovered) vs balcony door (ignored via label)
+            "binary_sensor.office_door": FakeEntityEntry(
+                "binary_sensor.office_door",
+                "binary_sensor",
+                area_id="office",
+                device_class="door",
+            ),
+            "binary_sensor.office_balcony_door": FakeEntityEntry(
+                "binary_sensor.office_balcony_door",
+                "binary_sensor",
+                area_id="office",
+                device_class="door",
+                labels={"lbl_ign"},
+            ),
+        }
+
+        discovered = discover_areas_devices(hass, ["office"])
+        self.assertEqual(discovered.primary_lights, ("light.office_desk_lamp",))
+        self.assertEqual(discovered.accent_lights, ("light.office_ceiling",))
+        self.assertEqual(discovered.excluded_lights, ("light.office_printer_led",))
+        self.assertEqual(discovered.door_sensors, ("binary_sensor.office_door",))
+        self.assertIn("label:", discovered.light_reasons["light.office_ceiling"])
+        self.assertIn("label:", discovered.light_reasons["light.office_desk_lamp"])
+
+    async def test_door_sensor_triggers_entry_on_open_and_ignores_close(self) -> None:
+        """Opening a door turns lights ON immediately; closing does NOT turn them OFF."""
+        hass = FakeHass()
+        hass.area_registry.areas["bath"] = FakeAreaEntry("bath", "Bathroom")
+        hass.entity_registry.entities = {
+            "binary_sensor.bath_occ": FakeEntityEntry(
+                "binary_sensor.bath_occ",
+                "binary_sensor",
+                area_id="bath",
+                device_class="occupancy",
+            ),
+            "binary_sensor.bath_door": FakeEntityEntry(
+                "binary_sensor.bath_door",
+                "binary_sensor",
+                area_id="bath",
+                device_class="door",
+            ),
+            "light.bath_mirror": FakeEntityEntry(
+                "light.bath_mirror",
+                "light",
+                area_id="bath",
+                original_name="Mirror Light",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.bath_occ", "off", fire=False)
+        hass.states.set("binary_sensor.bath_door", "off", fire=False)
+        hass.states.set(
+            "light.bath_mirror",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+
+        entry = FakeConfigEntry(
+            entry_id="entry_bath",
+            title="Bathroom",
+            data={CONF_AREA_IDS: ["bath"], CONF_NAME: "Bathroom"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+
+        # 1. Door opens (off -> on) BEFORE occupancy fires -> lights turn ON instantly!
+        hass.states.set("binary_sensor.bath_door", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.bath_mirror").state, "on")
+        # Hold timer should be started since occupancy hasn't fired yet
+        self.assertTrue(
+            any(secs == ctrl.occupancy_hold_seconds for secs, _ in hass.pending_timers)
+        )
+
+        # 2. Door closes behind person (on -> off) -> lights MUST stay ON!
+        hass.states.set("binary_sensor.bath_door", "off")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.bath_mirror").state, "on")
+
+        # 3. Diagnostic attributes clearly list door_sensors and light_classification
+        attrs = ctrl.diagnostic_attributes
+        self.assertEqual(attrs["door_sensors"], ["binary_sensor.bath_door"])
+        self.assertIn("light.bath_mirror", attrs["light_classification"])
 
         await ctrl.async_stop()
 

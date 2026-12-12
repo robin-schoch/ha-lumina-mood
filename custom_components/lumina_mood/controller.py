@@ -14,6 +14,7 @@ from homeassistant.const import STATE_ON as HA_STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -25,6 +26,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_ACCENT_LIGHTS,
     CONF_AUTO_DISCOVER,
+    CONF_DOOR_SENSORS,
     CONF_EXCLUDED_LIGHTS,
     CONF_ILLUMINANCE_SENSORS,
     CONF_MEDIA_PLAYERS,
@@ -102,6 +104,7 @@ class RoomController:
         self._daylight_control_enabled: bool = True
         self._daylight_harvesting_enabled: bool = True
         self._auto_movie_enabled: bool = True
+        self._door_entry_enabled: bool = True
         self._occupancy_hold_seconds: float = float(DEFAULT_OCCUPANCY_HOLD_SECONDS)
         self._cooldown_seconds: float = float(DEFAULT_COOLDOWN_SECONDS)
         self._dark_threshold_lux: float = DEFAULT_DARK_THRESHOLD_LUX
@@ -169,6 +172,11 @@ class RoomController:
     def auto_movie_enabled(self) -> bool:
         """Return True if TV playback automatically activates Movie mood."""
         return self._auto_movie_enabled
+
+    @property
+    def door_entry_enabled(self) -> bool:
+        """Return True if opening a room door sensor triggers lights on entry."""
+        return self._door_entry_enabled
 
     @property
     def occupancy_hold_seconds(self) -> float:
@@ -298,12 +306,16 @@ class RoomController:
                 None if self._snooze_until is None else self._snooze_until.isoformat()
             ),
             "auto_movie_active": self._auto_movie_active,
+            "door_entry_enabled": self._door_entry_enabled,
             "area_ids": list(self.area_ids),
             "occupancy_sensors": list(self.devices.occupancy_sensors),
+            "door_sensors": list(self.devices.door_sensors),
             "illuminance_sensors": list(self.devices.illuminance_sensors),
             "primary_lights": list(self.devices.primary_lights),
             "secondary_lights": list(self.devices.secondary_lights),
             "accent_lights": list(self.devices.accent_lights),
+            "excluded_lights": list(self.devices.excluded_lights),
+            "light_classification": dict(self.devices.light_reasons),
             "media_players": list(self.devices.media_players),
             "weather_entity": self.devices.weather_entity,
         }
@@ -381,6 +393,25 @@ class RoomController:
             else discovered.weather_entity
         )
 
+        primary = _pick_list(CONF_PRIMARY_LIGHTS, discovered.primary_lights)
+        secondary = _pick_list(CONF_SECONDARY_LIGHTS, discovered.secondary_lights)
+        accent = _pick_list(CONF_ACCENT_LIGHTS, discovered.accent_lights)
+
+        reasons: dict[str, str] = {}
+        for role_name, group, key in (
+            ("primary", primary, CONF_PRIMARY_LIGHTS),
+            ("secondary", secondary, CONF_SECONDARY_LIGHTS),
+            ("accent", accent, CONF_ACCENT_LIGHTS),
+        ):
+            is_override = bool(opts.get(key))
+            for eid in group:
+                if is_override:
+                    reasons[eid] = f"{role_name} (options_override)"
+                else:
+                    reasons[eid] = discovered.light_reasons.get(
+                        eid, f"{role_name} (auto)"
+                    )
+
         self.devices = AreaDevices(
             occupancy_sensors=_pick_list(
                 CONF_OCCUPANCY_SENSORS, discovered.occupancy_sensors
@@ -388,13 +419,14 @@ class RoomController:
             illuminance_sensors=_pick_list(
                 CONF_ILLUMINANCE_SENSORS, discovered.illuminance_sensors
             ),
-            primary_lights=_pick_list(CONF_PRIMARY_LIGHTS, discovered.primary_lights),
-            secondary_lights=_pick_list(
-                CONF_SECONDARY_LIGHTS, discovered.secondary_lights
-            ),
-            accent_lights=_pick_list(CONF_ACCENT_LIGHTS, discovered.accent_lights),
+            primary_lights=primary,
+            secondary_lights=secondary,
+            accent_lights=accent,
             media_players=_pick_list(CONF_MEDIA_PLAYERS, discovered.media_players),
             weather_entity=weather_entity,
+            door_sensors=_pick_list(CONF_DOOR_SENSORS, discovered.door_sensors),
+            excluded_lights=discovered.excluded_lights,
+            light_reasons=reasons,
         )
 
     def _attach_listeners(self) -> None:
@@ -406,6 +438,15 @@ class RoomController:
                     self.hass,
                     list(self.devices.occupancy_sensors),
                     self._async_on_occupancy_event,
+                )
+            )
+
+        if self.devices.door_sensors:
+            self._unsubs.append(
+                async_track_state_change_event(
+                    self.hass,
+                    list(self.devices.door_sensors),
+                    self._async_on_door_event,
                 )
             )
 
@@ -456,7 +497,7 @@ class RoomController:
             )
         )
 
-        # Dynamic zero-click re-discovery if devices/entities move into/out of these Areas
+        # Dynamic zero-click re-discovery if devices, entities, or HA Labels change
         if self.area_ids:
             self._unsubs.append(
                 self.hass.bus.async_listen(
@@ -470,6 +511,14 @@ class RoomController:
                     self._async_on_registry_updated,
                 )
             )
+            label_event = getattr(lr, "EVENT_LABEL_REGISTRY_UPDATED", None)
+            if label_event:
+                self._unsubs.append(
+                    self.hass.bus.async_listen(
+                        label_event,
+                        self._async_on_registry_updated,
+                    )
+                )
 
     def _detach_listeners(self) -> None:
         while self._unsubs:
@@ -535,6 +584,11 @@ class RoomController:
             if self._pre_movie_mood:
                 await self.async_set_mood(self._pre_movie_mood)
                 self._pre_movie_mood = None
+        self._notify_listeners()
+
+    async def async_set_door_entry_enabled(self, enabled: bool) -> None:
+        """Enable or disable instant lighting on door open (entry-only trigger)."""
+        self._door_entry_enabled = enabled
         self._notify_listeners()
 
     def set_occupancy_hold_seconds(self, seconds: float) -> None:
@@ -662,6 +716,44 @@ class RoomController:
     @callback
     def _async_on_occupancy_event(self, event: Event) -> None:
         self.hass.async_create_task(self._async_handle_occupancy_change())
+
+    @callback
+    def _async_on_door_event(self, event: Event) -> None:
+        """React ONLY to door opening (off -> on) as an instant entry trigger.
+
+        Closing a door (on -> off) is intentionally ignored because closing can
+        mean the person just entered the room and shut the door behind them.
+        """
+        new_state = event.data.get("new_state")
+        old_state = event.data.get("old_state")
+        if new_state is None or new_state.state != HA_STATE_ON:
+            return
+        if old_state is not None and old_state.state == HA_STATE_ON:
+            return
+        self.hass.async_create_task(self._async_handle_door_entry())
+
+    async def _async_handle_door_entry(self) -> None:
+        if not self._automation_enabled or not self._door_entry_enabled:
+            return
+        if self.is_snoozed or self._manual_override:
+            return
+        if self._should_suppress_for_daylight():
+            if not self.is_lights_active:
+                self._room_state = STATE_SUPPRESSED_DAYLIGHT
+            self._notify_listeners()
+            return
+
+        self._clear_hold_timer()
+        self._clear_cooldown_timer()
+        if self._room_state != STATE_ON:
+            await self._async_activate_on(bypass_daylight=False)
+
+        # If no occupancy sensor is active yet, start the hold timer so lights
+        # turn off cleanly if nobody actually stays in the room (occupancy takes
+        # over and cancels this timer as soon as PIR/mmWave detects presence).
+        if not self._compute_any_occupancy_on():
+            self._start_hold_timer(self._occupancy_hold_seconds)
+        self._notify_listeners()
 
     async def _async_handle_occupancy_change(self) -> None:
         occupied_now = self._compute_any_occupancy_on()

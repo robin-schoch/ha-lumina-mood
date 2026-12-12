@@ -26,6 +26,7 @@
           "area_ids": "Home Assistant Area(s)",
           "auto_discover": "Auto-discover devices from Area(s)",
           "occupancy_sensors": "Occupancy / Motion / Presence Sensors",
+          "door_sensors": "Door Entry Sensors (Trigger ON when opened)",
           "illuminance_sensors": "Illuminance (Lux) Sensors",
           "primary_lights": "Primary (Main / Ceiling) Lights",
           "secondary_lights": "Secondary (Lamp / Ambient) Lights",
@@ -128,6 +129,12 @@
       },
       "learned_light_lux": {
         "name": "Learned Light Contribution"
+      },
+      "managed_lights": {
+        "name": "Managed Lights"
+      },
+      "active_sensors": {
+        "name": "Active Sensors"
       }
     },
     "switch": {
@@ -145,6 +152,9 @@
       },
       "auto_movie": {
         "name": "Auto Movie Mode"
+      },
+      "door_entry": {
+        "name": "Door Entry Trigger"
       }
     }
   },

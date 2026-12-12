@@ -17,10 +17,11 @@ Pick one or more Home Assistant **Areas** (e.g., `Living Room`, or `Kitchen` + `
 flowchart LR
     subgraph HA["Home Assistant Area(s) — Single Room or Open-Plan Multi-Area"]
         OCC["Occupancy / Motion / mmWave"]
+        DOOR["Door Contact Sensors (Entry Trigger)"]
         LUX["Illuminance Sensors (lx)"]
         SUN["sun.sun + Best weather.*"]
         TV["TV / Video Media Players"]
-        LIGHTS["Area Lights + Gradient Selects"]
+        LIGHTS["Area Lights + HA Labels + Gradient Selects"]
     end
 
     subgraph CORE["Lumina Mood RoomController"]
@@ -36,6 +37,7 @@ flowchart LR
     end
 
     OCC --> SM
+    DOOR -->|"Open only (off -> on)"| SM
     LUX --> DAY
     SUN --> DAY
     TV -->|"Video after dusk"| CIRC
@@ -52,13 +54,26 @@ flowchart LR
 
 ---
 
-### How Lights Are Auto-Classified (Primary vs. Secondary vs. Accent)
+### How Lights Are Auto-Classified (HA Labels + Auto Heuristics)
 
-When you pick an Area, Lumina inspects every enabled `light.*` entity in that Area (automatically skipping HA light groups whose child bulbs are already in the Area so bulbs aren't double-controlled):
+When you pick one or more Areas, Lumina inspects every enabled `light.*` entity (skipping HA light groups whose child bulbs are already in the Area so bulbs aren't double-controlled). You can override any light or sensor directly using **Home Assistant Labels** (tags):
+
+| Home Assistant Label (Tag) | Effect |
+| --- | --- |
+| `lumina_primary` *(or `primary`)* | Assigns light to **Primary** (main/ceiling) |
+| `lumina_secondary` *(or `secondary` / `lumina_ambient`)* | Assigns light to **Secondary** (lamp/ambient) |
+| `lumina_accent` *(or `accent`)* | Assigns light to **Accent** (gradient/mood strip) |
+| `lumina_ignore` *(or `lumina_exclude`)* | Excludes any **light or sensor** (e.g. a balcony door) from Lumina Mood |
+
+Labels work on both individual entities **and** parent devices, and Lumina re-syncs immediately when you add or change a Label!
 
 ```mermaid
 flowchart TD
-    START["Discovered light.* in Area"] --> CHECK_GRAD{"Has matching\nselect.{light}_gradient_scene?"}
+    START["Discovered light.* in Area(s)"] --> CHECK_IGN{"Has HA Label\nlumina_ignore / lumina_exclude?"}
+    CHECK_IGN -->|"Yes"| SKIP["Excluded\n(Lumina will not touch it)"]
+    CHECK_IGN -->|"No"| CHECK_LBL{"Has HA Label\nlumina_primary / secondary / accent?"}
+    CHECK_LBL -->|"Yes"| LABELED["Assigned Role from HA Label\n(highest priority!)"]
+    CHECK_LBL -->|"No"| CHECK_GRAD{"Has matching\nselect.{light}_gradient_scene?"}
     CHECK_GRAD -->|"Yes (Hue / Zigbee gradient)"| ACCENT["Accent Light\n(Gradient scenes + colorful ambient)"]
     CHECK_GRAD -->|"No"| CHECK_ACC{"Entity ID or name contains:\ngradient, strip, lightstrip, accent,\nbacklight, ambient, play, signe,\ntube, neon, led, cabinet?"}
     CHECK_ACC -->|"Yes"| ACCENT
@@ -69,12 +84,20 @@ flowchart TD
     ACCENT --> SINGLE{"Only 1 light\nin entire Area?"}
     SECONDARY --> SINGLE
     PRIMARY --> DONE["Ready to control"]
+    LABELED --> DONE
     SINGLE -->|"Yes"| PROMOTE["Promote to Primary\n(so single-bulb rooms always light up)"]
     SINGLE -->|"No"| DONE
     PROMOTE --> DONE
 ```
 
-> **Tip**: You never have to rely purely on heuristics—open **Configure** (Options Flow) on any room to override Primary, Secondary, Accent, or Excluded lights at any time.
+> **Inspect live on the Device Page**: Every room exposes two diagnostic sensors—**Managed Lights** (shows every Primary / Secondary / Accent / Excluded light and *why* it was classified that way) and **Active Sensors** (shows every occupancy, door entry, lux, TV, and weather sensor in use). You can also inspect or override anything in **Configure** (Options Flow).
+
+### Instant Door Entry Triggers
+
+Door contact sensors (`device_class: door`) in your selected Area(s) are automatically discovered as **entry-only triggers**:
+- **Door opens (`off` → `on`)**: Turns lights on **instantly** (faster than PIR/mmWave wake-up) when dark. If no occupancy sensor fires yet, starts the Occupancy Hold timer so lights still turn cleanly back off if you didn't stay in the room.
+- **Door closes (`on` → `off`)**: Intentionally **ignored** (never turns lights off on close, because closing often means you just walked in and shut the door behind you).
+- **Skip a specific door** (e.g., balcony/terrace door): Tag it with HA Label `lumina_ignore`, toggle **Door Entry Trigger** off for that room, or remove it in **Configure**.
 
 ---
 

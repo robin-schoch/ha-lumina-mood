@@ -77,6 +77,12 @@
       },
       "learned_light_lux": {
         "default": "mdi:lightbulb-fluorescent-tube-outline"
+      },
+      "managed_lights": {
+        "default": "mdi:lightbulb-group-outline"
+      },
+      "active_sensors": {
+        "default": "mdi:radar"
       }
     },
     "switch": {
@@ -94,6 +100,9 @@
       },
       "auto_movie": {
         "default": "mdi:movie-open-outline"
+      },
+      "door_entry": {
+        "default": "mdi:door-open"
       }
     }
   },

@@ -29,6 +29,7 @@ async def async_setup_entry(
             DaylightControlSwitch(controller),
             DaylightHarvestingSwitch(controller),
             AutoMovieSwitch(controller),
+            DoorEntrySwitch(controller),
         ]
     )
 
@@ -172,3 +173,33 @@ class AutoMovieSwitch(LuminaEntity, SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable auto movie mode."""
         await self._controller.async_set_auto_movie_enabled(False)
+
+
+class DoorEntrySwitch(LuminaEntity, SwitchEntity, RestoreEntity):
+    """Turn lights on immediately when a room door opens (entry-only trigger)."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, controller: RoomController) -> None:
+        """Initialize the switch."""
+        super().__init__(controller, "door_entry")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True when door entry trigger is enabled."""
+        return self._controller.door_entry_enabled
+
+    async def async_added_to_hass(self) -> None:
+        """Restore previous state, defaulting to ON."""
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state == STATE_OFF:
+            await self._controller.async_set_door_entry_enabled(False)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable door entry trigger."""
+        await self._controller.async_set_door_entry_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable door entry trigger."""
+        await self._controller.async_set_door_entry_enabled(False)

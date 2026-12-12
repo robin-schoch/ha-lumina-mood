@@ -9,6 +9,7 @@ CONF_AREA_ID = "area_id"
 CONF_AREA_IDS = "area_ids"
 CONF_NAME = "name"
 CONF_OCCUPANCY_SENSORS = "occupancy_sensors"
+CONF_DOOR_SENSORS = "door_sensors"
 CONF_ILLUMINANCE_SENSORS = "illuminance_sensors"
 CONF_WEATHER_ENTITY = "weather_entity"
 CONF_MEDIA_PLAYERS = "media_players"
@@ -17,6 +18,16 @@ CONF_SECONDARY_LIGHTS = "secondary_lights"
 CONF_ACCENT_LIGHTS = "accent_lights"
 CONF_EXCLUDED_LIGHTS = "excluded_lights"
 CONF_AUTO_DISCOVER = "auto_discover"
+
+# Home Assistant Label (tag) names/IDs recognized for zero-click light/sensor tagging
+LABEL_PRIMARY_ALIASES: frozenset[str] = frozenset({"lumina_primary", "primary"})
+LABEL_SECONDARY_ALIASES: frozenset[str] = frozenset(
+    {"lumina_secondary", "secondary", "lumina_ambient"}
+)
+LABEL_ACCENT_ALIASES: frozenset[str] = frozenset({"lumina_accent", "accent"})
+LABEL_EXCLUDE_ALIASES: frozenset[str] = frozenset(
+    {"lumina_exclude", "lumina_ignore", "lumina_skip"}
+)
 
 # Moods
 MOOD_AUTO = "auto"

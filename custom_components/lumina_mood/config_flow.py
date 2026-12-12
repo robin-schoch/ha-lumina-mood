@@ -23,6 +23,7 @@ from .const import (
     CONF_ACCENT_LIGHTS,
     CONF_AREA_IDS,
     CONF_AUTO_DISCOVER,
+    CONF_DOOR_SENSORS,
     CONF_EXCLUDED_LIGHTS,
     CONF_ILLUMINANCE_SENSORS,
     CONF_MEDIA_PLAYERS,
@@ -138,6 +139,17 @@ class LuminaMoodOptionsFlow(OptionsFlow):
                     CONF_OCCUPANCY_SENSORS,
                     default=_default_list(
                         CONF_OCCUPANCY_SENSORS, discovered.occupancy_sensors
+                    ),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(
+                        domain=BINARY_SENSOR_DOMAIN,
+                        multiple=True,
+                    )
+                ),
+                vol.Optional(
+                    CONF_DOOR_SENSORS,
+                    default=_default_list(
+                        CONF_DOOR_SENSORS, discovered.door_sensors
                     ),
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(

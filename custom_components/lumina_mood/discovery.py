@@ -1,31 +1,44 @@
-"""Zero-click Area discovery and automatic light role classification."""
+"""Zero-click Area discovery, HA Label tagging, and automatic light classification."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import (
-    area_registry as ar,
-)
-from homeassistant.helpers import (
-    device_registry as dr,
-)
-from homeassistant.helpers import (
-    entity_registry as er,
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
+
+from .const import (
+    CONF_AREA_ID,
+    CONF_AREA_IDS,
+    DOMAIN,
+    LABEL_ACCENT_ALIASES,
+    LABEL_EXCLUDE_ALIASES,
+    LABEL_PRIMARY_ALIASES,
+    LABEL_SECONDARY_ALIASES,
 )
 
-from .const import CONF_AREA_ID, CONF_AREA_IDS, DOMAIN
+_LOGGER = logging.getLogger(__name__)
 
 OCCUPANCY_DEVICE_CLASSES: frozenset[str] = frozenset(
     {
         BinarySensorDeviceClass.OCCUPANCY,
         BinarySensorDeviceClass.MOTION,
         BinarySensorDeviceClass.PRESENCE,
+    }
+)
+
+DOOR_DEVICE_CLASSES: frozenset[str] = frozenset(
+    {
+        BinarySensorDeviceClass.DOOR,
+        "door",
     }
 )
 
@@ -85,7 +98,7 @@ VIDEO_MEDIA_KEYWORDS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class AreaDevices:
-    """Resolved devices and sensors for a room."""
+    """Resolved devices, sensors, and light classification metadata for a room/zone."""
 
     occupancy_sensors: tuple[str, ...]
     illuminance_sensors: tuple[str, ...]
@@ -94,6 +107,9 @@ class AreaDevices:
     accent_lights: tuple[str, ...]
     media_players: tuple[str, ...]
     weather_entity: str | None
+    door_sensors: tuple[str, ...] = ()
+    excluded_lights: tuple[str, ...] = ()
+    light_reasons: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def all_lights(self) -> tuple[str, ...]:
@@ -111,22 +127,92 @@ class AreaDevices:
         return tuple(result)
 
 
+def _normalize_tag(tag: str) -> str:
+    return tag.strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def resolve_entity_tags(
+    hass: HomeAssistant,
+    entity_entry: Any,
+    device_entry: Any | None = None,
+) -> set[str]:
+    """Collect normalized HA Label IDs and names from an entity and its parent device."""
+    raw_ids: set[str] = set()
+    ent_labels = getattr(entity_entry, "labels", None)
+    if ent_labels:
+        raw_ids.update(str(lbl) for lbl in ent_labels)
+    if device_entry is not None:
+        dev_labels = getattr(device_entry, "labels", None)
+        if dev_labels:
+            raw_ids.update(str(lbl) for lbl in dev_labels)
+
+    tags: set[str] = {_normalize_tag(lid) for lid in raw_ids if lid}
+
+    if raw_ids:
+        try:
+            label_reg = lr.async_get(hass)
+            for lid in raw_ids:
+                label_obj = label_reg.async_get_label(lid)
+                if label_obj is not None and getattr(label_obj, "name", None):
+                    tags.add(_normalize_tag(label_obj.name))
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Could not resolve HA label registry names: %s", err)
+
+    return tags
+
+
+def classify_light_with_reason(
+    entity_id: str,
+    friendly_name: str = "",
+    *,
+    has_gradient_select: bool = False,
+    labels: set[str] | None = None,
+) -> tuple[str, str]:
+    """Classify a light into ('primary'|'secondary'|'accent', reason)."""
+    norm_labels = {_normalize_tag(lbl) for lbl in (labels or ())}
+
+    # 1. Explicit Home Assistant Labels (highest priority!)
+    if norm_labels & LABEL_ACCENT_ALIASES:
+        matched = min(norm_labels & LABEL_ACCENT_ALIASES)
+        return "accent", f"label:{matched}"
+    if norm_labels & LABEL_SECONDARY_ALIASES:
+        matched = min(norm_labels & LABEL_SECONDARY_ALIASES)
+        return "secondary", f"label:{matched}"
+    if norm_labels & LABEL_PRIMARY_ALIASES:
+        matched = min(norm_labels & LABEL_PRIMARY_ALIASES)
+        return "primary", f"label:{matched}"
+
+    # 2. Companion Hue/Zigbee gradient select entity
+    if has_gradient_select:
+        return "accent", "gradient_select"
+
+    # 3. Name / entity_id keyword heuristics
+    haystack = f"{entity_id} {friendly_name}".lower().replace("-", "_").replace(" ", "_")
+    for kw in ACCENT_KEYWORDS:
+        if kw in haystack:
+            return "accent", f"keyword:{kw}"
+    for kw in SECONDARY_KEYWORDS:
+        if kw in haystack:
+            return "secondary", f"keyword:{kw}"
+
+    return "primary", "default"
+
+
 def classify_light_role(
     entity_id: str,
     friendly_name: str = "",
     *,
     has_gradient_select: bool = False,
+    labels: set[str] | None = None,
 ) -> str:
     """Classify a light entity into 'primary', 'secondary', or 'accent'."""
-    if has_gradient_select:
-        return "accent"
-
-    haystack = f"{entity_id} {friendly_name}".lower().replace("-", "_").replace(" ", "_")
-    if any(kw in haystack for kw in ACCENT_KEYWORDS):
-        return "accent"
-    if any(kw in haystack for kw in SECONDARY_KEYWORDS):
-        return "secondary"
-    return "primary"
+    role, _ = classify_light_with_reason(
+        entity_id,
+        friendly_name,
+        has_gradient_select=has_gradient_select,
+        labels=labels,
+    )
+    return role
 
 
 def gradient_select_entity_id(light_entity_id: str) -> str:
@@ -186,8 +272,8 @@ def discover_areas_devices(
     *,
     excluded_lights: set[str] | None = None,
 ) -> AreaDevices:
-    """Auto-discover and merge all sensors, lights, and TVs across one or more HA Areas."""
-    excluded = excluded_lights or set()
+    """Auto-discover and merge sensors, door triggers, lights, and TVs across HA Areas."""
+    excluded = set(excluded_lights or ())
     weather_entity = discover_best_weather_entity(hass)
     target_areas = {aid for aid in area_ids if aid}
 
@@ -200,24 +286,30 @@ def discover_areas_devices(
             accent_lights=(),
             media_players=(),
             weather_entity=weather_entity,
+            door_sensors=(),
+            excluded_lights=tuple(sorted(excluded)),
+            light_reasons={},
         )
 
     entity_reg = er.async_get(hass)
     device_reg = dr.async_get(hass)
 
+    device_by_id = dict(device_reg.devices)
     device_ids_in_areas = {
         device.id
-        for device in device_reg.devices.values()
+        for device in device_by_id.values()
         if device.area_id in target_areas
     }
 
     occupancy: list[str] = []
+    doors: list[str] = []
     illuminance: list[str] = []
-    raw_lights: list[tuple[str, str]] = []
+    raw_lights: list[tuple[str, str, set[str]]] = []
     media_players: list[str] = []
     all_select_ids: set[str] = set()
+    labeled_excluded_lights: set[str] = set()
 
-    # First collect select entities so we know which lights have gradient selects
+    # Collect select entities so we know which lights have companion gradient selects
     for entry in entity_reg.entities.values():
         if entry.disabled_by is not None:
             continue
@@ -237,6 +329,15 @@ def discover_areas_devices(
         if not in_area:
             continue
 
+        dev_entry = device_by_id.get(entry.device_id) if entry.device_id else None
+        tags = resolve_entity_tags(hass, entry, dev_entry)
+
+        # Any light or sensor tagged lumina_ignore / lumina_exclude is skipped!
+        if tags & LABEL_EXCLUDE_ALIASES:
+            if entry.domain == "light":
+                labeled_excluded_lights.add(entry.entity_id)
+            continue
+
         state = hass.states.get(entry.entity_id)
         dev_class = (
             entry.device_class
@@ -250,13 +351,16 @@ def discover_areas_devices(
             or ""
         )
 
-        if entry.domain == "binary_sensor" and dev_class in OCCUPANCY_DEVICE_CLASSES:
-            occupancy.append(entry.entity_id)
+        if entry.domain == "binary_sensor":
+            if dev_class in OCCUPANCY_DEVICE_CLASSES:
+                occupancy.append(entry.entity_id)
+            elif dev_class in DOOR_DEVICE_CLASSES:
+                doors.append(entry.entity_id)
         elif entry.domain == "sensor" and dev_class == SensorDeviceClass.ILLUMINANCE:
             illuminance.append(entry.entity_id)
         elif entry.domain == "light":
             if entry.entity_id not in excluded:
-                raw_lights.append((entry.entity_id, friendly_name))
+                raw_lights.append((entry.entity_id, friendly_name, tags))
         elif entry.domain == "media_player":
             haystack = f"{entry.entity_id} {friendly_name}".lower()
             if dev_class in VIDEO_MEDIA_DEVICE_CLASSES or any(
@@ -265,10 +369,9 @@ def discover_areas_devices(
                 media_players.append(entry.entity_id)
 
     # Filter out HA light groups whose child entities are already in raw_lights
-    # so we control individual bulbs with proper roles rather than double-calling.
-    raw_light_ids = {eid for eid, _ in raw_lights}
-    filtered_lights: list[tuple[str, str]] = []
-    for eid, name in sorted(raw_lights, key=lambda item: item[0]):
+    raw_light_ids = {eid for eid, _, _ in raw_lights}
+    filtered_lights: list[tuple[str, str, set[str]]] = []
+    for eid, name, tags in sorted(raw_lights, key=lambda item: item[0]):
         state = hass.states.get(eid)
         child_ids = (
             set(state.attributes.get("entity_id", ()))
@@ -277,16 +380,20 @@ def discover_areas_devices(
         )
         if child_ids and child_ids.issubset(raw_light_ids):
             continue
-        filtered_lights.append((eid, name))
+        filtered_lights.append((eid, name, tags))
 
     primary: list[str] = []
     secondary: list[str] = []
     accent: list[str] = []
+    reasons: dict[str, str] = {}
 
-    for eid, name in filtered_lights:
+    for eid, name, tags in filtered_lights:
         grad_select = gradient_select_entity_id(eid)
         has_grad = grad_select in all_select_ids or hass.states.get(grad_select) is not None
-        role = classify_light_role(eid, name, has_gradient_select=has_grad)
+        role, reason = classify_light_with_reason(
+            eid, name, has_gradient_select=has_grad, labels=tags
+        )
+        reasons[eid] = f"{role} ({reason})"
         if role == "accent":
             accent.append(eid)
         elif role == "secondary":
@@ -294,12 +401,16 @@ def discover_areas_devices(
         else:
             primary.append(eid)
 
-    # If a space has ONLY 1 light total — ensure it's always active as primary.
+    # If a space has ONLY 1 light total and it wasn't explicitly labeled — promote to primary
     if len(filtered_lights) == 1 and not primary:
-        primary = [filtered_lights[0][0]]
-        secondary = []
-        accent = []
+        only_eid, _, only_tags = filtered_lights[0]
+        if not (only_tags & (LABEL_SECONDARY_ALIASES | LABEL_ACCENT_ALIASES)):
+            primary = [only_eid]
+            secondary = []
+            accent = []
+            reasons[only_eid] = "primary (single_light_room)"
 
+    all_excluded = sorted(excluded | labeled_excluded_lights)
     return AreaDevices(
         occupancy_sensors=tuple(sorted(set(occupancy))),
         illuminance_sensors=tuple(sorted(set(illuminance))),
@@ -308,6 +419,9 @@ def discover_areas_devices(
         accent_lights=tuple(accent),
         media_players=tuple(sorted(set(media_players))),
         weather_entity=weather_entity,
+        door_sensors=tuple(sorted(set(doors))),
+        excluded_lights=tuple(all_excluded),
+        light_reasons=reasons,
     )
 
 
