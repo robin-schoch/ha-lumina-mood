@@ -9,6 +9,128 @@ Pick a Home Assistant **Area**, click **Submit**, and walk away. Lumina Mood aut
 
 ---
 
+## How It Works
+
+### System Architecture
+
+```mermaid
+flowchart LR
+    subgraph HA["Home Assistant Area (Zero-Click Auto-Discovery)"]
+        OCC["Occupancy / Motion / mmWave"]
+        LUX["Illuminance Sensors (lx)"]
+        SUN["sun.sun + Best weather.*"]
+        TV["TV / Video Media Players"]
+        LIGHTS["Area Lights + Gradient Selects"]
+    end
+
+    subgraph CORE["Lumina Mood RoomController"]
+        DISC["Area Discovery & Light Classifier"]
+        DAY["Weather-Immune Daylight Engine"]
+        CIRC["Circadian & Mood Resolver"]
+        SM["Room State Machine & Manual Override Guard"]
+    end
+
+    subgraph EXEC["Shared Execution Layer"]
+        ARB["LightArbitrator (Multi-Room Ref-Counting + Context Tracking)"]
+        ENG["Capability-Aware LightEngine (Kelvin / RGB / Dimmer / Gradient)"]
+    end
+
+    OCC --> SM
+    LUX --> DAY
+    SUN --> DAY
+    TV -->|"Video after dusk"| CIRC
+    LIGHTS --> DISC
+
+    DISC -->|"Primary / Secondary / Accent"| ENG
+    DAY -->|"Sufficient? + Harvesting Scale"| SM
+    CIRC -->|"MoodProfile"| SM
+    SM -->|"Profile / Cooldown / Off"| ENG
+    ENG <-->|"Claims & HA Context IDs"| ARB
+    ENG -->|"light.turn_on / off + select.select_option"| LIGHTS
+    LIGHTS -.->|"External wall-switch / app edit"| SM
+```
+
+---
+
+### How Lights Are Auto-Classified (Primary vs. Secondary vs. Accent)
+
+When you pick an Area, Lumina inspects every enabled `light.*` entity in that Area (automatically skipping HA light groups whose child bulbs are already in the Area so bulbs aren't double-controlled):
+
+```mermaid
+flowchart TD
+    START["Discovered light.* in Area"] --> CHECK_GRAD{"Has matching\nselect.{light}_gradient_scene?"}
+    CHECK_GRAD -->|"Yes (Hue / Zigbee gradient)"| ACCENT["Accent Light\n(Gradient scenes + colorful ambient)"]
+    CHECK_GRAD -->|"No"| CHECK_ACC{"Entity ID or name contains:\ngradient, strip, lightstrip, accent,\nbacklight, ambient, play, signe,\ntube, neon, led, cabinet?"}
+    CHECK_ACC -->|"Yes"| ACCENT
+    CHECK_ACC -->|"No"| CHECK_SEC{"Entity ID or name contains:\nlamp, table, floor, desk, bedside,\nnightstand, sconce, wall, shelf,\nmood, corner, reading, iris, bloom, go?"}
+    CHECK_SEC -->|"Yes"| SECONDARY["Secondary Light\n(Soft ambient & lamps)"]
+    CHECK_SEC -->|"No"| PRIMARY["Primary Light\n(Main / ceiling illumination)"]
+
+    ACCENT --> SINGLE{"Only 1 light\nin entire Area?"}
+    SECONDARY --> SINGLE
+    PRIMARY --> DONE["Ready to control"]
+    SINGLE -->|"Yes"| PROMOTE["Promote to Primary\n(so single-bulb rooms always light up)"]
+    SINGLE -->|"No"| DONE
+    PROMOTE --> DONE
+```
+
+> **Tip**: You never have to rely purely on heuristics—open **Configure** (Options Flow) on any room to override Primary, Secondary, Accent, or Excluded lights at any time.
+
+---
+
+### Weather-Immune Daylight Pipeline (Zero Cloud Flickering)
+
+```mermaid
+flowchart LR
+    RAW["Raw Indoor Lux"] --> SUB["Subtract Learned Self-Illumination\n(estimated_light_lux * active_brightness)"]
+    CAL["Auto-Calibration\n(measures delta 5s after ON/OFF,\nsaved across restarts)"] -.-> SUB
+
+    SUB --> NAT["Estimated Natural Lux"]
+    NAT --> EMA["Asymmetric EMA Filter\n(tau_up = 45s, tau_down = 25s)"]
+    NAT --> VAR["15-min Rolling Variability\n+ Cloudy/Partly-Cloudy Detector"]
+
+    SUN_E["Sun Elevation\n(smooth -6 deg to +25 deg)"] --> PRIOR["Smooth Sky Prior"]
+    WTH["Weather Cloud Coverage\n(10-min low-pass filter,\nNEVER immediate!)"] --> PRIOR
+
+    EMA --> SCHMITT["Adaptive Schmitt Trigger\nDark: 60 lx | Bright: 180 lx * (1 + 0.35 * var)"]
+    VAR -->|"Widens bright threshold &\nextends hold timer"| SCHMITT
+    PRIOR -->|"Fallback when no lux sensor\n+ daylight score"| SCHMITT
+
+    SCHMITT --> DWELL["Min On-Dwell (10 min)\n& Stability Hold Timers"]
+    DWELL -->|"Suppressed / Active"| OUT["RoomController"]
+    EMA --> HARV["Daylight Harvesting\n(smooth 35%..100% dim scale)"] --> OUT
+```
+
+---
+
+### Room Lighting State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> off
+    off --> on: Occupancy ON & Dark
+    off --> suppressed_daylight: Occupancy ON & Bright Daylight
+    suppressed_daylight --> on: Sustained Darkness
+    suppressed_daylight --> off: Occupancy OFF
+
+    on --> cooldown: Occupancy OFF + Hold Timer expires
+    cooldown --> on: Occupancy re-detected
+    cooldown --> off: Cooldown Timer expires
+
+    on --> suppressed_daylight: Sustained Bright Sun (after Dwell)
+    on --> manual_override: Human wall-switch / app edit
+    suppressed_daylight --> manual_override: Human turns light ON
+    manual_override --> off: Room vacates (Hold expires)
+    manual_override --> on: Resume Auto / Mood Change
+
+    on --> snoozed: Snooze button / service
+    off --> snoozed: Snooze button / service
+    snoozed --> off: Snooze expires (unoccupied)
+    snoozed --> on: Snooze expires / Resume Auto (occupied & dark)
+```
+
+---
+
 ## Why Lumina Mood?
 
 ### 1. Truly Zero-Click Setup
