@@ -2,28 +2,29 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add Room to Lumina Mood",
-        "description": "Pick a Home Assistant Area for instant zero-click setup. Lumina Mood automatically discovers your occupancy sensors, illuminance sensors, lights (primary, ambient, and gradient strips), TVs, and weather context.",
+        "title": "Add Room or Zone to Lumina Mood",
+        "description": "Pick one or more Home Assistant Areas (for example, Kitchen + Dining Room for an open-plan space) for instant zero-click setup. Lumina Mood automatically discovers and merges occupancy sensors, illuminance sensors, lights (primary, ambient, and gradient strips), TVs, and weather context.",
         "data": {
-          "area_id": "Home Assistant Area",
-          "name": "Custom Room Name (optional)"
+          "area_ids": "Home Assistant Area(s)",
+          "name": "Custom Room / Zone Name (optional)"
         }
       }
     },
     "error": {
-      "area_or_name_required": "Select a Home Assistant Area or enter a custom room name."
+      "area_or_name_required": "Select at least one Home Assistant Area or enter a custom room name."
     },
     "abort": {
-      "already_configured": "This room is already configured in Lumina Mood."
+      "already_configured": "This room or area combination is already configured in Lumina Mood."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Customize Room Devices",
-        "description": "Optional overrides. Leave auto-discover enabled to automatically pick up newly added devices in this Area.",
+        "description": "Optional overrides. Leave auto-discover enabled to automatically pick up newly added devices in the selected Area(s).",
         "data": {
-          "auto_discover": "Auto-discover devices from Area",
+          "area_ids": "Home Assistant Area(s)",
+          "auto_discover": "Auto-discover devices from Area(s)",
           "occupancy_sensors": "Occupancy / Motion / Presence Sensors",
           "illuminance_sensors": "Illuminance (Lux) Sensors",
           "primary_lights": "Primary (Main / Ceiling) Lights",

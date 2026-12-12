@@ -196,6 +196,7 @@ from homeassistant.core import Context, Event
 
 from custom_components.lumina_mood.const import (
     CONF_AREA_ID,
+    CONF_AREA_IDS,
     CONF_NAME,
     MOOD_AUTO,
     MOOD_MOVIE,
@@ -209,6 +210,8 @@ from custom_components.lumina_mood.controller import RoomController
 from custom_components.lumina_mood.discovery import (
     classify_light_role,
     discover_area_devices,
+    discover_areas_devices,
+    get_areas_title,
 )
 from custom_components.lumina_mood.light_engine import (
     LightArbitrator,
@@ -660,6 +663,94 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         hass.states.set("media_player.lounge_tv", "paused")
         await hass.flush_tasks()
         self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        await ctrl.async_stop()
+
+    async def test_multi_area_open_plan_kitchen_and_dining_room(self) -> None:
+        """One controller seamlessly merges sensors and lights across Kitchen + Dining Room."""
+        hass = FakeHass()
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Kitchen")
+        hass.area_registry.areas["dining"] = FakeAreaEntry("dining", "Dining Room")
+        hass.entity_registry.entities = {
+            "binary_sensor.kitchen_occ": FakeEntityEntry(
+                "binary_sensor.kitchen_occ",
+                "binary_sensor",
+                area_id="kitchen",
+                device_class="occupancy",
+            ),
+            "binary_sensor.dining_occ": FakeEntityEntry(
+                "binary_sensor.dining_occ",
+                "binary_sensor",
+                area_id="dining",
+                device_class="motion",
+            ),
+            "sensor.kitchen_lux": FakeEntityEntry(
+                "sensor.kitchen_lux", "sensor", area_id="kitchen", device_class="illuminance"
+            ),
+            "light.kitchen_spots": FakeEntityEntry(
+                "light.kitchen_spots", "light", area_id="kitchen", original_name="Kitchen Spots"
+            ),
+            "light.dining_pendant": FakeEntityEntry(
+                "light.dining_pendant", "light", area_id="dining", original_name="Dining Pendant"
+            ),
+            "light.dining_table_lamp": FakeEntityEntry(
+                "light.dining_table_lamp", "light", area_id="dining", original_name="Sideboard Lamp"
+            ),
+            "light.kitchen_cabinet_strip": FakeEntityEntry(
+                "light.kitchen_cabinet_strip",
+                "light",
+                area_id="kitchen",
+                original_name="Under Cabinet Strip",
+            ),
+        }
+
+        self.assertEqual(
+            get_areas_title(hass, ["kitchen", "dining"]),
+            "Kitchen & Dining Room",
+        )
+        merged = discover_areas_devices(hass, ["kitchen", "dining"])
+        self.assertEqual(
+            merged.occupancy_sensors,
+            ("binary_sensor.dining_occ", "binary_sensor.kitchen_occ"),
+        )
+        self.assertEqual(
+            merged.primary_lights,
+            ("light.dining_pendant", "light.kitchen_spots"),
+        )
+        self.assertEqual(merged.secondary_lights, ("light.dining_table_lamp",))
+        self.assertEqual(merged.accent_lights, ("light.kitchen_cabinet_strip",))
+
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -12.0}, fire=False)
+        hass.states.set("sensor.kitchen_lux", "10", fire=False)
+        hass.states.set("binary_sensor.kitchen_occ", "off", fire=False)
+        hass.states.set("binary_sensor.dining_occ", "off", fire=False)
+        for lid in merged.all_lights:
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_open_plan",
+            title="Kitchen & Dining Room",
+            data={
+                CONF_AREA_IDS: ["kitchen", "dining"],
+                CONF_NAME: "Kitchen & Dining Room",
+            },
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+
+        # Motion in Dining Room lights up BOTH Kitchen and Dining Room together
+        hass.states.set("binary_sensor.dining_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        for lid in merged.all_lights:
+            self.assertEqual(hass.states.get(lid).state, "on")
+
+        # Person walks into Kitchen while Dining clears -> stays ON (logical OR)!
+        hass.states.set("binary_sensor.kitchen_occ", "on")
+        hass.states.set("binary_sensor.dining_occ", "off")
+        await hass.flush_tasks()
+        self.assertTrue(ctrl.is_occupied)
+        self.assertEqual(ctrl.room_state, STATE_ON)
 
         await ctrl.async_stop()
 

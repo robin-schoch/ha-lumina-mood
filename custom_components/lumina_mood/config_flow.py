@@ -21,7 +21,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_ACCENT_LIGHTS,
-    CONF_AREA_ID,
+    CONF_AREA_IDS,
     CONF_AUTO_DISCOVER,
     CONF_EXCLUDED_LIGHTS,
     CONF_ILLUMINANCE_SENSORS,
@@ -33,11 +33,15 @@ from .const import (
     CONF_WEATHER_ENTITY,
     DOMAIN,
 )
-from .discovery import discover_area_devices, get_area_name
+from .discovery import (
+    discover_areas_devices,
+    get_areas_title,
+    normalize_area_ids,
+)
 
 
 class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Single-step zero-click setup: pick a Home Assistant Area and you are done."""
+    """Single-step zero-click setup: pick one or more Home Assistant Areas and you are done."""
 
     VERSION = 1
 
@@ -48,31 +52,37 @@ class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            area_id = user_input.get(CONF_AREA_ID)
+            area_ids = list(normalize_area_ids(user_input))
             custom_name = (user_input.get(CONF_NAME) or "").strip()
 
-            if not area_id and not custom_name:
+            if not area_ids and not custom_name:
                 errors["base"] = "area_or_name_required"
             else:
-                unique_key = f"area_{area_id}" if area_id else f"room_{custom_name.lower()}"
+                if len(area_ids) == 1:
+                    unique_key = f"area_{area_ids[0]}"
+                elif area_ids:
+                    unique_key = f"areas_{'_'.join(sorted(area_ids))}"
+                else:
+                    unique_key = f"room_{custom_name.lower()}"
+
                 await self.async_set_unique_id(unique_key)
                 self._abort_if_unique_id_configured()
 
-                room_name = custom_name or (
-                    get_area_name(self.hass, area_id) if area_id else "Room"
-                )
+                room_name = custom_name or get_areas_title(self.hass, area_ids)
                 return self.async_create_entry(
                     title=room_name,
                     data={
-                        CONF_AREA_ID: area_id,
+                        CONF_AREA_IDS: area_ids,
                         CONF_NAME: room_name,
-                        CONF_AUTO_DISCOVER: bool(area_id),
+                        CONF_AUTO_DISCOVER: bool(area_ids),
                     },
                 )
 
         schema = vol.Schema(
             {
-                vol.Optional(CONF_AREA_ID): selector.AreaSelector(),
+                vol.Optional(CONF_AREA_IDS): selector.AreaSelector(
+                    selector.AreaSelectorConfig(multiple=True)
+                ),
                 vol.Optional(CONF_NAME): selector.TextSelector(),
             }
         )
@@ -91,7 +101,7 @@ class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class LuminaMoodOptionsFlow(OptionsFlow):
-    """Optional power-user customization of discovered sensors and light roles."""
+    """Optional power-user customization of discovered areas, sensors, and light roles."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -101,10 +111,10 @@ class LuminaMoodOptionsFlow(OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         current = {**self.config_entry.data, **self.config_entry.options}
-        area_id = current.get(CONF_AREA_ID)
-        discovered = discover_area_devices(
+        area_ids = list(normalize_area_ids(current))
+        discovered = discover_areas_devices(
             self.hass,
-            area_id,
+            area_ids,
             excluded_lights=set(current.get(CONF_EXCLUDED_LIGHTS) or ()),
         )
 
@@ -117,8 +127,12 @@ class LuminaMoodOptionsFlow(OptionsFlow):
         schema = vol.Schema(
             {
                 vol.Optional(
+                    CONF_AREA_IDS,
+                    default=area_ids,
+                ): selector.AreaSelector(selector.AreaSelectorConfig(multiple=True)),
+                vol.Optional(
                     CONF_AUTO_DISCOVER,
-                    default=current.get(CONF_AUTO_DISCOVER, bool(area_id)),
+                    default=current.get(CONF_AUTO_DISCOVER, bool(area_ids)),
                 ): selector.BooleanSelector(),
                 vol.Optional(
                     CONF_OCCUPANCY_SENSORS,

@@ -24,7 +24,6 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_ACCENT_LIGHTS,
-    CONF_AREA_ID,
     CONF_AUTO_DISCOVER,
     CONF_EXCLUDED_LIGHTS,
     CONF_ILLUMINANCE_SENSORS,
@@ -60,7 +59,12 @@ from .const import (
     SUN_ENTITY_ID,
 )
 from .daylight import DaylightConfig, DaylightEngine, DaylightSnapshot
-from .discovery import AreaDevices, discover_area_devices, discover_best_weather_entity
+from .discovery import (
+    AreaDevices,
+    discover_areas_devices,
+    discover_best_weather_entity,
+    normalize_area_ids,
+)
 from .light_engine import LightArbitrator, LightEngine
 from .moods import MoodProfile, resolve_mood_profile
 
@@ -87,8 +91,9 @@ class RoomController:
             hass, STORAGE_VERSION, f"{STORAGE_KEY_PREFIX}_{entry.entry_id}"
         )
 
-        # Config
-        self.area_id: str | None = entry.data.get(CONF_AREA_ID)
+        # Config (supports single or multiple Areas for open-plan spaces)
+        merged_cfg = {**entry.data, **entry.options}
+        self.area_ids: tuple[str, ...] = normalize_area_ids(merged_cfg)
         self.room_name: str = entry.data.get(CONF_NAME) or entry.title or "Room"
         self.devices = AreaDevices((), (), (), (), (), (), None)
 
@@ -139,6 +144,11 @@ class RoomController:
     def entry_id(self) -> str:
         """Return config entry ID."""
         return self.entry.entry_id
+
+    @property
+    def area_id(self) -> str | None:
+        """Return primary area ID (or None if unassociated)."""
+        return self.area_ids[0] if self.area_ids else None
 
     @property
     def automation_enabled(self) -> bool:
@@ -288,6 +298,7 @@ class RoomController:
                 None if self._snooze_until is None else self._snooze_until.isoformat()
             ),
             "auto_movie_active": self._auto_movie_active,
+            "area_ids": list(self.area_ids),
             "occupancy_sensors": list(self.devices.occupancy_sensors),
             "illuminance_sensors": list(self.devices.illuminance_sensors),
             "primary_lights": list(self.devices.primary_lights),
@@ -341,13 +352,16 @@ class RoomController:
         self._arbitrator.release_all_for_owner(self.entry_id)
 
     def _refresh_devices(self) -> None:
-        """Merge zero-click Area discovery with any optional user overrides."""
+        """Merge zero-click multi-Area discovery with any optional user overrides."""
         opts = {**self.entry.data, **self.entry.options}
+        self.area_ids = normalize_area_ids(opts)
         excluded = set(opts.get(CONF_EXCLUDED_LIGHTS) or ())
         auto_discover = opts.get(CONF_AUTO_DISCOVER, True)
 
         discovered = (
-            discover_area_devices(self.hass, self.area_id, excluded_lights=excluded)
+            discover_areas_devices(
+                self.hass, self.area_ids, excluded_lights=excluded
+            )
             if auto_discover
             else AreaDevices(
                 (), (), (), (), (), (), discover_best_weather_entity(self.hass)
@@ -442,8 +456,8 @@ class RoomController:
             )
         )
 
-        # Dynamic zero-click re-discovery if devices/entities move into/out of this Area
-        if self.area_id:
+        # Dynamic zero-click re-discovery if devices/entities move into/out of these Areas
+        if self.area_ids:
             self._unsubs.append(
                 self.hass.bus.async_listen(
                     er.EVENT_ENTITY_REGISTRY_UPDATED,
@@ -1257,6 +1271,7 @@ class RoomController:
                 "entry_id": self.entry_id,
                 "room": self.room_name,
                 "area_id": self.area_id,
+                "area_ids": list(self.area_ids),
                 "state": state,
                 "mood": self._mood,
             },

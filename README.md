@@ -2,7 +2,7 @@
 
 Zero-click, weather-immune adaptive room lighting for Home Assistant.
 
-Pick a Home Assistant **Area**, click **Submit**, and walk away. Lumina Mood automatically discovers your occupancy/presence sensors, illuminance sensors, lights (automatically classified into Primary, Ambient, and Gradient/Accent), TVs, and weather context—and keeps your rooms effortlessly lit without ever flickering when clouds pass by.
+Pick one or more Home Assistant **Areas** (e.g., `Living Room`, or `Kitchen` + `Dining Room` for an open-plan space), click **Submit**, and walk away. Lumina Mood automatically discovers and merges your occupancy/presence sensors, illuminance sensors, lights (automatically classified into Primary, Ambient, and Gradient/Accent), TVs, and weather context—and keeps your spaces effortlessly lit without ever flickering when clouds pass by.
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=robin-schoch&repository=ha-lumina-mood&category=integration)
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=lumina_mood)
@@ -15,7 +15,7 @@ Pick a Home Assistant **Area**, click **Submit**, and walk away. Lumina Mood aut
 
 ```mermaid
 flowchart LR
-    subgraph HA["Home Assistant Area (Zero-Click Auto-Discovery)"]
+    subgraph HA["Home Assistant Area(s) — Single Room or Open-Plan Multi-Area"]
         OCC["Occupancy / Motion / mmWave"]
         LUX["Illuminance Sensors (lx)"]
         SUN["sun.sun + Best weather.*"]
@@ -134,8 +134,8 @@ stateDiagram-v2
 ## Why Lumina Mood?
 
 ### 1. Truly Zero-Click Setup
-- **1-Step Room Setup**: Pick a Home Assistant Area → click **Submit**. Done.
-- **Auto-Discovery**: Automatically finds occupancy/motion/presence sensors (including mmWave sensors), illuminance sensors, lights, Hue/Zigbee gradient `select.*_gradient_scene` strips, and TVs in that Area.
+- **1-Step Room or Open-Plan Zone Setup**: Pick one or more Home Assistant Areas (e.g., `Kitchen` + `Dining Room` in one controller) → click **Submit**. Done.
+- **Auto-Discovery Across Areas**: Automatically finds and merges occupancy/motion/presence sensors (logical OR across all selected areas, including mmWave sensors), illuminance sensors (median reading), lights, Hue/Zigbee gradient `select.*_gradient_scene` strips, and TVs.
 - **Automatic Light Roles**: Classifies lights into **Primary** (ceiling/main), **Secondary** (lamps/ambient), and **Accent** (gradient/LED strips) automatically—with optional Options Flow overrides whenever you want custom grouping.
 - **Dynamic Sync**: Add a new bulb or sensor to an Area in Home Assistant and Lumina picks it up automatically.
 - **Active Out of the Box**: Automation, Daylight Control, Daylight Harvesting, and Circadian `Auto` mood are enabled immediately on setup.

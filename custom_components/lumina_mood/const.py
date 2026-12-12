@@ -6,6 +6,7 @@ DOMAIN = "lumina_mood"
 
 # Config & option keys
 CONF_AREA_ID = "area_id"
+CONF_AREA_IDS = "area_ids"
 CONF_NAME = "name"
 CONF_OCCUPANCY_SENSORS = "occupancy_sensors"
 CONF_ILLUMINANCE_SENSORS = "illuminance_sensors"

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass
@@ -17,7 +19,7 @@ from homeassistant.helpers import (
     entity_registry as er,
 )
 
-from .const import DOMAIN
+from .const import CONF_AREA_ID, CONF_AREA_IDS, DOMAIN
 
 OCCUPANCY_DEVICE_CLASSES: frozenset[str] = frozenset(
     {
@@ -164,17 +166,32 @@ def discover_best_weather_entity(hass: HomeAssistant) -> str | None:
     return valid[0] if valid else weather_ids[0]
 
 
-def discover_area_devices(
+def normalize_area_ids(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Extract deduplicated area IDs from config/options (supports single or multi-area)."""
+    raw_multi = config.get(CONF_AREA_IDS)
+    if isinstance(raw_multi, (list, tuple, set)):
+        cleaned = [str(aid) for aid in raw_multi if aid]
+        if cleaned:
+            return tuple(dict.fromkeys(cleaned))
+
+    raw_single = config.get(CONF_AREA_ID)
+    if isinstance(raw_single, str) and raw_single:
+        return (raw_single,)
+    return ()
+
+
+def discover_areas_devices(
     hass: HomeAssistant,
-    area_id: str | None,
+    area_ids: Iterable[str],
     *,
     excluded_lights: set[str] | None = None,
 ) -> AreaDevices:
-    """Auto-discover all relevant sensors, lights, and TVs in a Home Assistant Area."""
+    """Auto-discover and merge all sensors, lights, and TVs across one or more HA Areas."""
     excluded = excluded_lights or set()
     weather_entity = discover_best_weather_entity(hass)
+    target_areas = {aid for aid in area_ids if aid}
 
-    if not area_id:
+    if not target_areas:
         return AreaDevices(
             occupancy_sensors=(),
             illuminance_sensors=(),
@@ -188,10 +205,10 @@ def discover_area_devices(
     entity_reg = er.async_get(hass)
     device_reg = dr.async_get(hass)
 
-    device_ids_in_area = {
+    device_ids_in_areas = {
         device.id
         for device in device_reg.devices.values()
-        if device.area_id == area_id
+        if device.area_id in target_areas
     }
 
     occupancy: list[str] = []
@@ -214,8 +231,8 @@ def discover_area_devices(
             # Never auto-discover our own diagnostic/control entities!
             continue
 
-        in_area = entry.area_id == area_id or (
-            entry.area_id is None and entry.device_id in device_ids_in_area
+        in_area = entry.area_id in target_areas or (
+            entry.area_id is None and entry.device_id in device_ids_in_areas
         )
         if not in_area:
             continue
@@ -277,22 +294,34 @@ def discover_area_devices(
         else:
             primary.append(eid)
 
-    # If a room only has lamps/accents and no primary ceiling lights, keep them in
-    # their natural role so movie mode still works nicely, EXCEPT if a room has ONLY
-    # 1 light total — ensure it's always active as primary.
+    # If a space has ONLY 1 light total — ensure it's always active as primary.
     if len(filtered_lights) == 1 and not primary:
         primary = [filtered_lights[0][0]]
         secondary = []
         accent = []
 
     return AreaDevices(
-        occupancy_sensors=tuple(sorted(occupancy)),
-        illuminance_sensors=tuple(sorted(illuminance)),
+        occupancy_sensors=tuple(sorted(set(occupancy))),
+        illuminance_sensors=tuple(sorted(set(illuminance))),
         primary_lights=tuple(primary),
         secondary_lights=tuple(secondary),
         accent_lights=tuple(accent),
-        media_players=tuple(sorted(media_players)),
+        media_players=tuple(sorted(set(media_players))),
         weather_entity=weather_entity,
+    )
+
+
+def discover_area_devices(
+    hass: HomeAssistant,
+    area_id: str | None,
+    *,
+    excluded_lights: set[str] | None = None,
+) -> AreaDevices:
+    """Auto-discover all relevant devices in a single Home Assistant Area."""
+    return discover_areas_devices(
+        hass,
+        (area_id,) if area_id else (),
+        excluded_lights=excluded_lights,
     )
 
 
@@ -301,3 +330,15 @@ def get_area_name(hass: HomeAssistant, area_id: str) -> str:
     area_reg = ar.async_get(hass)
     area = area_reg.async_get_area(area_id)
     return area.name if area else area_id
+
+
+def get_areas_title(hass: HomeAssistant, area_ids: Iterable[str]) -> str:
+    """Return a clean human-readable title for one or more HA Areas."""
+    names = [get_area_name(hass, aid) for aid in area_ids if aid]
+    if not names:
+        return "Room"
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} & {names[1]}"
+    return f"{', '.join(names[:-1])} & {names[-1]}"
