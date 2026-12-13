@@ -811,12 +811,14 @@ class RoomController:
     def _async_on_door_event(self, event: Event) -> None:
         """React ONLY to door opening (off -> on) as an instant entry trigger.
 
-        Closing a door (on -> off) is intentionally ignored because closing can
-        mean the person just entered the room and shut the door behind them.
+        Closing a door (on -> off) is intentionally ignored for lighting control
+        because closing can mean the person just entered the room and shut the
+        door behind them—we only refresh diagnostic sensor state.
         """
         new_state = event.data.get("new_state")
         old_state = event.data.get("old_state")
         if new_state is None or new_state.state != HA_STATE_ON:
+            self._notify_listeners()
             return
         if old_state is not None and old_state.state == HA_STATE_ON:
             return

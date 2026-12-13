@@ -302,11 +302,23 @@ async def run_integration_test(config_dir: Path) -> None:
         assert ml_attrs["accent_lights"] == ["light.dining_wall_bar"], ml_attrs
         assert "light.kitchen_printer_led" in ml_attrs["excluded_lights"], ml_attrs
         assert "label:" in ml_attrs["classification"]["light.dining_wall_bar"], ml_attrs
+        assert len(ml_attrs["lights"]) == 3, ml_attrs
+        assert all(
+            {"entity_id", "name", "role", "state", "available"}.issubset(item)
+            for item in ml_attrs["lights"]
+        ), ml_attrs["lights"]
+        assert len(ml_attrs["summary"]) == 3, ml_attrs["summary"]
 
         assert as_attrs["occupancy_sensors"] == ["binary_sensor.kitchen_occupancy"], as_attrs
         assert as_attrs["door_sensors"] == ["binary_sensor.kitchen_door"], as_attrs
         assert "binary_sensor.kitchen_balcony_door" not in as_attrs["door_sensors"], as_attrs
         assert as_attrs["illuminance_sensors"] == ["sensor.kitchen_illuminance"], as_attrs
+        assert len(as_attrs["sensors"]) == 3, as_attrs
+        sensor_by_id = {item["entity_id"]: item for item in as_attrs["sensors"]}
+        assert sensor_by_id["binary_sensor.kitchen_occupancy"]["kind"] == "occupancy"
+        assert sensor_by_id["binary_sensor.kitchen_door"]["kind"] == "door"
+        assert sensor_by_id["sensor.kitchen_illuminance"]["state"].endswith("lx")
+        assert len(as_attrs["summary"]) == 3, as_attrs["summary"]
 
         # 5. Verify Options Flow loads cleanly against real HA Core
         print("  [5/7] Verifying Options Flow...")

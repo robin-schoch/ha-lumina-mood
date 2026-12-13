@@ -170,10 +170,60 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose every selected light entity_id and its classification reason."""
+        """Expose every selected light entity_id, live state, and classification reason."""
         dev = self._controller.devices
+        hass = self._controller.hass
+
+        lights_detail: list[dict[str, Any]] = []
+        summary_lines: list[str] = []
+        role_groups = (
+            ("primary", dev.primary_lights),
+            ("secondary", dev.secondary_lights),
+            ("accent", dev.accent_lights),
+        )
+        for role, group in role_groups:
+            for eid in group:
+                st = hass.states.get(eid)
+                state_str = st.state if st is not None else "missing"
+                name = (
+                    st.attributes.get("friendly_name", eid) if st is not None else eid
+                )
+                brightness = st.attributes.get("brightness") if st is not None else None
+                brightness_pct = (
+                    round(brightness * 100 / 255)
+                    if isinstance(brightness, (int, float))
+                    else None
+                )
+                kelvin = (
+                    st.attributes.get("color_temp_kelvin") if st is not None else None
+                )
+                reason = dev.light_reasons.get(eid, role)
+
+                entry: dict[str, Any] = {
+                    "entity_id": eid,
+                    "name": name,
+                    "role": role,
+                    "reason": reason,
+                    "state": state_str,
+                    "available": state_str not in ("unavailable", "unknown", "missing"),
+                }
+                if brightness_pct is not None:
+                    entry["brightness_pct"] = brightness_pct
+                if kelvin is not None:
+                    entry["color_temp_kelvin"] = kelvin
+                lights_detail.append(entry)
+
+                state_label = (
+                    f"{state_str} {brightness_pct}%"
+                    if state_str == "on" and brightness_pct is not None
+                    else state_str
+                )
+                summary_lines.append(f"{eid} [{role} | {state_label}] — {name}")
+
         return {
             "total": len(dev.all_lights),
+            "lights": lights_detail,
+            "summary": summary_lines,
             "primary_lights": list(dev.primary_lights),
             "secondary_lights": list(dev.secondary_lights),
             "accent_lights": list(dev.accent_lights),
@@ -210,9 +260,58 @@ class ActiveSensorsSensor(LuminaEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose every sensor entity_id used by this room controller."""
+        """Expose every sensor entity_id, friendly name, kind, and live state."""
         dev = self._controller.devices
+        hass = self._controller.hass
+
+        sensors_detail: list[dict[str, Any]] = []
+        summary_lines: list[str] = []
+
+        sensor_groups: list[tuple[str, tuple[str, ...]]] = [
+            ("occupancy", dev.occupancy_sensors),
+            ("door", dev.door_sensors),
+            ("illuminance", dev.illuminance_sensors),
+            ("media_player", dev.media_players),
+        ]
+        if dev.weather_entity:
+            sensor_groups.append(("weather", (dev.weather_entity,)))
+
+        for kind, group in sensor_groups:
+            for eid in group:
+                st = hass.states.get(eid)
+                raw_state = st.state if st is not None else "missing"
+                name = (
+                    st.attributes.get("friendly_name", eid) if st is not None else eid
+                )
+                unit = (
+                    st.attributes.get("unit_of_measurement") if st is not None else None
+                )
+                display_state = (
+                    f"{raw_state} {unit}"
+                    if unit and raw_state not in ("unavailable", "unknown", "missing")
+                    else raw_state
+                )
+                if kind == "weather" and st is not None:
+                    clouds = st.attributes.get("cloud_coverage")
+                    if clouds is not None:
+                        display_state = f"{raw_state} ({clouds}% clouds)"
+
+                sensors_detail.append(
+                    {
+                        "entity_id": eid,
+                        "name": name,
+                        "kind": kind,
+                        "state": display_state,
+                        "available": raw_state
+                        not in ("unavailable", "unknown", "missing"),
+                    }
+                )
+                summary_lines.append(f"{eid} [{kind} | {display_state}] — {name}")
+
         return {
+            "total": len(sensors_detail),
+            "sensors": sensors_detail,
+            "summary": summary_lines,
             "area_ids": list(self._controller.area_ids),
             "occupancy_sensors": list(dev.occupancy_sensors),
             "door_sensors": list(dev.door_sensors),
