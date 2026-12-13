@@ -146,6 +146,13 @@ logger:
 """
 
 
+# Optional host OS media library messages HA Core emits on minimal Linux/CI runners
+IGNORED_HOST_ENV_ERRORS: tuple[str, ...] = (
+    "[haffmpeg.core] FFmpeg fails",
+    "Error loading libturbojpeg",
+)
+
+
 class LogCaptureHandler(logging.Handler):
     """Collect ERROR/CRITICAL logs and blocking/lumina warnings during the run."""
 
@@ -157,7 +164,9 @@ class LogCaptureHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         msg = self.format(record)
-        if record.levelno >= logging.ERROR:
+        if record.levelno >= logging.ERROR and not any(
+            ignored in msg for ignored in IGNORED_HOST_ENV_ERRORS
+        ):
             self.errors.append(msg)
         if (
             ("lumina_mood" in record.name or "lumina_mood" in msg)
