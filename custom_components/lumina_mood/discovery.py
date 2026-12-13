@@ -20,6 +20,7 @@ from .const import (
     CONF_AREA_IDS,
     DOMAIN,
     LABEL_ACCENT_ALIASES,
+    LABEL_ALLOW_NIGHT_ALIASES,
     LABEL_EXCLUDE_ALIASES,
     LABEL_NO_NIGHT_ALIASES,
     LABEL_PRIMARY_ALIASES,
@@ -133,6 +134,21 @@ def _normalize_tag(tag: str) -> str:
     return tag.strip().lower().replace("-", "_").replace(" ", "_")
 
 
+def _resolve_label_ids_to_tags(hass: HomeAssistant, raw_ids: set[str]) -> set[str]:
+    """Normalize raw label IDs and look up their human-readable names in label_registry."""
+    tags: set[str] = {_normalize_tag(lid) for lid in raw_ids if lid}
+    if raw_ids:
+        try:
+            label_reg = lr.async_get(hass)
+            for lid in raw_ids:
+                label_obj = label_reg.async_get_label(lid)
+                if label_obj is not None and getattr(label_obj, "name", None):
+                    tags.add(_normalize_tag(label_obj.name))
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Could not resolve HA label registry names: %s", err)
+    return tags
+
+
 def resolve_entity_tags(
     hass: HomeAssistant,
     entity_entry: Any,
@@ -147,20 +163,19 @@ def resolve_entity_tags(
         dev_labels = getattr(device_entry, "labels", None)
         if dev_labels:
             raw_ids.update(str(lbl) for lbl in dev_labels)
+    return _resolve_label_ids_to_tags(hass, raw_ids)
 
-    tags: set[str] = {_normalize_tag(lid) for lid in raw_ids if lid}
 
-    if raw_ids:
-        try:
-            label_reg = lr.async_get(hass)
-            for lid in raw_ids:
-                label_obj = label_reg.async_get_label(lid)
-                if label_obj is not None and getattr(label_obj, "name", None):
-                    tags.add(_normalize_tag(label_obj.name))
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("Could not resolve HA label registry names: %s", err)
-
-    return tags
+def resolve_area_tags(hass: HomeAssistant, area_id: str | None) -> set[str]:
+    """Collect normalized HA Label IDs and names assigned directly to an Area."""
+    if not area_id:
+        return set()
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_get_area(area_id)
+    if area is None:
+        return set()
+    raw_ids = {str(lbl) for lbl in (getattr(area, "labels", None) or ()) if lbl}
+    return _resolve_label_ids_to_tags(hass, raw_ids)
 
 
 def classify_light_with_reason(
@@ -314,10 +329,14 @@ def discover_areas_devices(
             return device_reg.async_get(device_id)
         return device_reg.devices.get(device_id)
 
+    area_tags_by_id: dict[str, set[str]] = {
+        aid: resolve_area_tags(hass, aid) for aid in target_areas
+    }
+
     occupancy: list[str] = []
     doors: list[str] = []
     illuminance: list[str] = []
-    raw_lights: list[tuple[str, str, set[str]]] = []
+    raw_lights: list[tuple[str, str, set[str], str | None]] = []
     media_players: list[str] = []
     all_select_ids: set[str] = set()
     labeled_excluded_lights: set[str] = set()
@@ -343,6 +362,9 @@ def discover_areas_devices(
             continue
 
         dev_entry = _get_device(entry.device_id)
+        effective_area_id = entry.area_id or (
+            getattr(dev_entry, "area_id", None) if dev_entry is not None else None
+        )
         tags = resolve_entity_tags(hass, entry, dev_entry)
 
         # Any light or sensor tagged lumina_ignore / lumina_exclude is skipped!
@@ -373,7 +395,7 @@ def discover_areas_devices(
             illuminance.append(entry.entity_id)
         elif entry.domain == "light":
             if entry.entity_id not in excluded:
-                raw_lights.append((entry.entity_id, friendly_name, tags))
+                raw_lights.append((entry.entity_id, friendly_name, tags, effective_area_id))
         elif entry.domain == "media_player":
             haystack = f"{entry.entity_id} {friendly_name}".lower()
             if dev_class in VIDEO_MEDIA_DEVICE_CLASSES or any(
@@ -382,9 +404,9 @@ def discover_areas_devices(
                 media_players.append(entry.entity_id)
 
     # Filter out HA light groups whose child entities are already in raw_lights
-    raw_light_ids = {eid for eid, _, _ in raw_lights}
-    filtered_lights: list[tuple[str, str, set[str]]] = []
-    for eid, name, tags in sorted(raw_lights, key=lambda item: item[0]):
+    raw_light_ids = {eid for eid, _, _, _ in raw_lights}
+    filtered_lights: list[tuple[str, str, set[str], str | None]] = []
+    for eid, name, tags, light_area_id in sorted(raw_lights, key=lambda item: item[0]):
         state = hass.states.get(eid)
         child_ids = (
             set(state.attributes.get("entity_id", ()))
@@ -393,7 +415,7 @@ def discover_areas_devices(
         )
         if child_ids and child_ids.issubset(raw_light_ids):
             continue
-        filtered_lights.append((eid, name, tags))
+        filtered_lights.append((eid, name, tags, light_area_id))
 
     primary: list[str] = []
     secondary: list[str] = []
@@ -401,16 +423,21 @@ def discover_areas_devices(
     no_night: list[str] = []
     reasons: dict[str, str] = {}
 
-    for eid, name, tags in filtered_lights:
+    for eid, name, tags, light_area_id in filtered_lights:
         grad_select = gradient_select_entity_id(eid)
         has_grad = grad_select in all_select_ids or hass.states.get(grad_select) is not None
         role, reason = classify_light_with_reason(
             eid, name, has_gradient_select=has_grad, labels=tags
         )
-        is_no_night = bool(tags & LABEL_NO_NIGHT_ALIASES)
-        if is_no_night:
+        area_tags = area_tags_by_id.get(light_area_id or "", set())
+        area_blocks_night = bool(area_tags & LABEL_NO_NIGHT_ALIASES) and not bool(
+            tags & LABEL_ALLOW_NIGHT_ALIASES
+        )
+        entity_blocks_night = bool(tags & LABEL_NO_NIGHT_ALIASES)
+        if entity_blocks_night or area_blocks_night:
             no_night.append(eid)
-            reasons[eid] = f"{role} ({reason}, no_night)"
+            night_reason = "no_night" if entity_blocks_night else "area_no_night"
+            reasons[eid] = f"{role} ({reason}, {night_reason})"
         else:
             reasons[eid] = f"{role} ({reason})"
         if role == "accent":
@@ -422,7 +449,7 @@ def discover_areas_devices(
 
     # If a space has ONLY 1 light total and it wasn't explicitly labeled — promote to primary
     if len(filtered_lights) == 1 and not primary:
-        only_eid, _, only_tags = filtered_lights[0]
+        only_eid, _, only_tags, _ = filtered_lights[0]
         if not (only_tags & (LABEL_SECONDARY_ALIASES | LABEL_ACCENT_ALIASES)):
             primary = [only_eid]
             secondary = []

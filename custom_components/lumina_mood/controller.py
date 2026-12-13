@@ -13,6 +13,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.const import STATE_OFF as HA_STATE_OFF
 from homeassistant.const import STATE_ON as HA_STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
@@ -544,6 +545,14 @@ class RoomController:
                 self.hass.bus.async_listen(
                     label_event,
                     self._async_on_label_registry_updated,
+                )
+            )
+        area_event = getattr(ar, "EVENT_AREA_REGISTRY_UPDATED", None)
+        if area_event:
+            self._core_unsubs.append(
+                self.hass.bus.async_listen(
+                    area_event,
+                    self._async_on_area_registry_updated,
                 )
             )
 
@@ -1102,6 +1111,14 @@ class RoomController:
     @callback
     def _async_on_label_registry_updated(self, _event: Event) -> None:
         """Schedule debounced refresh when HA Labels are created/renamed/deleted."""
+        self._schedule_registry_refresh()
+
+    @callback
+    def _async_on_area_registry_updated(self, event: Event) -> None:
+        """Schedule debounced refresh when a managed Area's labels change."""
+        area_id = event.data.get("area_id")
+        if area_id and area_id not in self.area_ids:
+            return
         self._schedule_registry_refresh()
 
     def _schedule_registry_refresh(self, *, delay: float = 2.0) -> None:

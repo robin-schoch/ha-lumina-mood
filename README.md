@@ -63,10 +63,11 @@ When you pick one or more Areas, Lumina inspects every enabled `light.*` entity 
 | `lumina_primary` *(or `primary`)* | Assigns light to **Primary** (main/ceiling) |
 | `lumina_secondary` *(or `secondary` / `lumina_ambient`)* | Assigns light to **Secondary** (lamp/ambient) |
 | `lumina_accent` *(or `accent`)* | Assigns light to **Accent** (gradient/mood strip) |
-| `lumina_no_night` *(or `lumina_day_only` / `no_night` / `day_only`)* | **Guaranteed OFF** during `night` mood and late-night `auto` (23:00–05:30)—ideal for non-dimmable or bright overhead lights |
+| `lumina_no_night` *(or `lumina_day_only` / `no_night` / `day_only`)* | **Guaranteed OFF** during `night` mood and late-night `auto` (23:00–05:30). Works on individual lights, devices, **or an entire HA Area** (e.g. tag `Bedroom` so no bedroom lights turn on at night!) |
+| `lumina_allow_night` *(or `allow_night`)* | Opt-in escape hatch for a single gentle nightlight inside an Area tagged `lumina_no_night` |
 | `lumina_ignore` *(or `lumina_exclude` / `lumina_skip`)* | Excludes any **light or sensor** (e.g. a balcony door) from Lumina Mood |
 
-Labels work on both individual entities **and** parent devices, and Lumina re-syncs immediately when you add or change a Label!
+Labels work on individual entities, parent devices, **and entire Home Assistant Areas**, and Lumina re-syncs automatically (~2s) whenever you edit a label!
 
 ```mermaid
 flowchart TD

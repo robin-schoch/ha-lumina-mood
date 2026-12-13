@@ -262,6 +262,7 @@ class FakeDeviceEntry:
 class FakeAreaEntry:
     id: str
     name: str
+    labels: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -1069,6 +1070,68 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         hass.states.set("binary_sensor.closet_occ", "on")
         await hass.flush_tasks()
         self.assertEqual(hass.states.get("light.closet_relay").state, "off")
+
+        await ctrl.async_stop()
+
+    async def test_area_level_no_night_label_blocks_entire_bedroom_at_night(self) -> None:
+        """Tagging the Bedroom Area `lumina_no_night` keeps all bedroom lights OFF at night."""
+        hass = FakeHass()
+        hass.label_registry.labels = {
+            "lbl_no_night": FakeLabelEntry("lbl_no_night", "Lumina No Night"),
+            "lbl_allow_night": FakeLabelEntry("lbl_allow_night", "Lumina Allow Night"),
+        }
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry(
+            "bedroom", "Bedroom", labels={"lbl_no_night"}
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.bed_occ": FakeEntityEntry(
+                "binary_sensor.bed_occ", "binary_sensor", area_id="bedroom", device_class="occupancy"
+            ),
+            "light.bed_ceiling": FakeEntityEntry(
+                "light.bed_ceiling", "light", area_id="bedroom", original_name="Ceiling"
+            ),
+            "light.bed_lamp": FakeEntityEntry(
+                "light.bed_lamp", "light", area_id="bedroom", original_name="Nightstand Lamp"
+            ),
+            "light.bed_underbed": FakeEntityEntry(
+                "light.bed_underbed",
+                "light",
+                area_id="bedroom",
+                original_name="Underbed Strip",
+                labels={"lbl_allow_night"},
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.bed_occ", "off", fire=False)
+        for lid in ("light.bed_ceiling", "light.bed_lamp", "light.bed_underbed"):
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_bedroom_area",
+            title="Bedroom",
+            data={CONF_AREA_IDS: ["bedroom"], CONF_NAME: "Bedroom"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+
+        # Both untagged bedroom lights inherit area no_night; underbed opts back in!
+        self.assertEqual(
+            set(ctrl.devices.no_night_lights),
+            {"light.bed_ceiling", "light.bed_lamp"},
+        )
+
+        # At night: ceiling & nightstand stay OFF; only opt-in underbed strip turns ON
+        await ctrl.async_set_mood(MOOD_NIGHT)
+        hass.states.set("binary_sensor.bed_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.bed_lamp").state, "off")
+        self.assertEqual(hass.states.get("light.bed_underbed").state, "on")
+
+        # In day mode: all bedroom lights work normally
+        await ctrl.async_set_mood(MOOD_DAY)
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.bed_lamp").state, "on")
 
         await ctrl.async_stop()
 
