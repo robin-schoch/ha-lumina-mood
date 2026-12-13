@@ -40,13 +40,13 @@ class MoodSelect(LuminaEntity, SelectEntity, RestoreEntity):
         return self._controller.mood
 
     async def async_added_to_hass(self) -> None:
-        """Restore last selected mood, defaulting to `auto`."""
+        """Restore last selected mood silently, defaulting to `auto`."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state in self.options:
-            await self._controller.async_set_mood(last_state.state)
+            self._controller.restore_mood(last_state.state)
         else:
-            await self._controller.async_set_mood(MOOD_AUTO)
+            self._controller.restore_mood(MOOD_AUTO)
 
     async def async_select_option(self, option: str) -> None:
         """Change active mood."""

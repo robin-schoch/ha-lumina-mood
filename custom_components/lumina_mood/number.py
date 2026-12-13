@@ -69,11 +69,11 @@ class OccupancyHoldNumber(BaseLuminaNumber):
         return self._controller.occupancy_hold_seconds
 
     async def async_added_to_hass(self) -> None:
-        """Restore persisted value."""
+        """Restore persisted value silently."""
         await super().async_added_to_hass()
         val = await self._async_restore_float()
         if val is not None:
-            self._controller.set_occupancy_hold_seconds(val)
+            self._controller.restore_occupancy_hold_seconds(val)
 
     async def async_set_native_value(self, value: float) -> None:
         """Update occupancy hold duration."""
@@ -98,11 +98,11 @@ class CooldownDurationNumber(BaseLuminaNumber):
         return self._controller.cooldown_seconds
 
     async def async_added_to_hass(self) -> None:
-        """Restore persisted value."""
+        """Restore persisted value silently."""
         await super().async_added_to_hass()
         val = await self._async_restore_float()
         if val is not None:
-            self._controller.set_cooldown_seconds(val)
+            self._controller.restore_cooldown_seconds(val)
 
     async def async_set_native_value(self, value: float) -> None:
         """Update cooldown duration."""
@@ -127,11 +127,11 @@ class DarkThresholdNumber(BaseLuminaNumber):
         return self._controller.dark_threshold_lux
 
     async def async_added_to_hass(self) -> None:
-        """Restore persisted value."""
+        """Restore persisted value silently."""
         await super().async_added_to_hass()
         val = await self._async_restore_float()
         if val is not None:
-            await self._controller.async_set_dark_threshold_lux(val)
+            self._controller.restore_dark_threshold_lux(val)
 
     async def async_set_native_value(self, value: float) -> None:
         """Update dark threshold."""
@@ -156,11 +156,11 @@ class BrightThresholdNumber(BaseLuminaNumber):
         return self._controller.bright_threshold_lux
 
     async def async_added_to_hass(self) -> None:
-        """Restore persisted value."""
+        """Restore persisted value silently."""
         await super().async_added_to_hass()
         val = await self._async_restore_float()
         if val is not None:
-            await self._controller.async_set_bright_threshold_lux(val)
+            self._controller.restore_bright_threshold_lux(val)
 
     async def async_set_native_value(self, value: float) -> None:
         """Update bright threshold."""
@@ -185,11 +185,11 @@ class MinOnDwellNumber(BaseLuminaNumber):
         return self._controller.min_on_dwell_minutes
 
     async def async_added_to_hass(self) -> None:
-        """Restore persisted value."""
+        """Restore persisted value silently."""
         await super().async_added_to_hass()
         val = await self._async_restore_float()
         if val is not None:
-            await self._controller.async_set_min_on_dwell_minutes(val)
+            self._controller.restore_min_on_dwell_minutes(val)
 
     async def async_set_native_value(self, value: float) -> None:
         """Update minimum on dwell time."""

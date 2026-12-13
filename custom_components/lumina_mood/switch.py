@@ -47,13 +47,13 @@ class AutomationSwitch(LuminaEntity, SwitchEntity, RestoreEntity):
         return self._controller.automation_enabled
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state, defaulting to ON on first install."""
+        """Restore previous state silently, defaulting to ON on first install."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state == STATE_OFF:
-            await self._controller.async_set_automation_enabled(False)
+            self._controller.restore_automation_enabled(False)
         elif last_state is not None and last_state.state == STATE_ON:
-            await self._controller.async_set_automation_enabled(True)
+            self._controller.restore_automation_enabled(True)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable room automation."""
@@ -100,11 +100,11 @@ class DaylightControlSwitch(LuminaEntity, SwitchEntity, RestoreEntity):
         return self._controller.daylight_control_enabled
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state, defaulting to ON."""
+        """Restore previous state silently, defaulting to ON."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state == STATE_OFF:
-            await self._controller.async_set_daylight_control_enabled(False)
+            self._controller.restore_daylight_control_enabled(False)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable daylight suppression."""
@@ -130,11 +130,11 @@ class DaylightHarvestingSwitch(LuminaEntity, SwitchEntity, RestoreEntity):
         return self._controller.daylight_harvesting_enabled
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state, defaulting to ON."""
+        """Restore previous state silently, defaulting to ON."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state == STATE_OFF:
-            await self._controller.async_set_daylight_harvesting_enabled(False)
+            self._controller.restore_daylight_harvesting_enabled(False)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable daylight harvesting."""
@@ -160,11 +160,11 @@ class AutoMovieSwitch(LuminaEntity, SwitchEntity, RestoreEntity):
         return self._controller.auto_movie_enabled
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state, defaulting to ON."""
+        """Restore previous state silently, defaulting to ON."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state == STATE_OFF:
-            await self._controller.async_set_auto_movie_enabled(False)
+            self._controller.restore_auto_movie_enabled(False)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable auto movie mode."""
@@ -190,11 +190,11 @@ class DoorEntrySwitch(LuminaEntity, SwitchEntity, RestoreEntity):
         return self._controller.door_entry_enabled
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state, defaulting to ON."""
+        """Restore previous state silently, defaulting to ON."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state == STATE_OFF:
-            await self._controller.async_set_door_entry_enabled(False)
+            self._controller.restore_door_entry_enabled(False)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable door entry trigger."""

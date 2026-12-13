@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.const import STATE_OFF as HA_STATE_OFF
 from homeassistant.const import STATE_ON as HA_STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
@@ -131,8 +132,10 @@ class RoomController:
         self._last_applied_kelvin: int | None = None
         self._pending_calibration_before: tuple[float, float] | None = None
 
-        # Subscriptions / timers
-        self._unsubs: list[CALLBACK_TYPE] = []
+        # Subscriptions / timers (core listeners kept separate from device listeners)
+        self._core_unsubs: list[CALLBACK_TYPE] = []
+        self._device_unsubs: list[CALLBACK_TYPE] = []
+        self._registry_refresh_timer: CALLBACK_TYPE | None = None
         self._hold_timer: CALLBACK_TYPE | None = None
         self._cooldown_timer: CALLBACK_TYPE | None = None
         self._snooze_timer: CALLBACK_TYPE | None = None
@@ -350,7 +353,8 @@ class RoomController:
                 )
 
         self._refresh_devices()
-        self._attach_listeners()
+        self._attach_device_listeners()
+        self._attach_core_listeners()
 
         # Bootstrap initial sensor readings cleanly
         self._sensor_occupied = self._compute_any_occupancy_on()
@@ -360,7 +364,8 @@ class RoomController:
     async def async_stop(self) -> None:
         """Detach all listeners, cancel timers, and release arbitrator claims."""
         self._clear_all_timers()
-        self._detach_listeners()
+        self._detach_device_listeners()
+        self._detach_core_listeners()
         self._arbitrator.release_all_for_owner(self.entry_id)
 
     def _refresh_devices(self) -> None:
@@ -429,11 +434,12 @@ class RoomController:
             light_reasons=reasons,
         )
 
-    def _attach_listeners(self) -> None:
-        self._detach_listeners()
+    def _attach_device_listeners(self) -> None:
+        """Attach state-change listeners for currently discovered room devices."""
+        self._detach_device_listeners()
 
         if self.devices.occupancy_sensors:
-            self._unsubs.append(
+            self._device_unsubs.append(
                 async_track_state_change_event(
                     self.hass,
                     list(self.devices.occupancy_sensors),
@@ -442,7 +448,7 @@ class RoomController:
             )
 
         if self.devices.door_sensors:
-            self._unsubs.append(
+            self._device_unsubs.append(
                 async_track_state_change_event(
                     self.hass,
                     list(self.devices.door_sensors),
@@ -451,7 +457,7 @@ class RoomController:
             )
 
         if self.devices.illuminance_sensors:
-            self._unsubs.append(
+            self._device_unsubs.append(
                 async_track_state_change_event(
                     self.hass,
                     list(self.devices.illuminance_sensors),
@@ -462,7 +468,7 @@ class RoomController:
         daylight_context_entities: list[str] = [SUN_ENTITY_ID]
         if self.devices.weather_entity:
             daylight_context_entities.append(self.devices.weather_entity)
-        self._unsubs.append(
+        self._device_unsubs.append(
             async_track_state_change_event(
                 self.hass,
                 daylight_context_entities,
@@ -471,7 +477,7 @@ class RoomController:
         )
 
         if self.devices.all_lights:
-            self._unsubs.append(
+            self._device_unsubs.append(
                 async_track_state_change_event(
                     self.hass,
                     list(self.devices.all_lights),
@@ -480,7 +486,7 @@ class RoomController:
             )
 
         if self.devices.media_players:
-            self._unsubs.append(
+            self._device_unsubs.append(
                 async_track_state_change_event(
                     self.hass,
                     list(self.devices.media_players),
@@ -488,8 +494,12 @@ class RoomController:
                 )
             )
 
+    def _attach_core_listeners(self) -> None:
+        """Attach persistent periodic tick and post-boot debounced registry listeners."""
+        self._detach_core_listeners()
+
         # Periodic 60s tick for smooth circadian shift, pending daylight timers & harvesting
-        self._unsubs.append(
+        self._core_unsubs.append(
             async_track_time_interval(
                 self.hass,
                 self._async_periodic_tick,
@@ -497,36 +507,62 @@ class RoomController:
             )
         )
 
-        # Dynamic zero-click re-discovery if devices, entities, or HA Labels change
+        # NEVER listen to registry events during Home Assistant boot!
+        # Wait until HA finishes starting so boot entity registration storms
+        # (Zigbee2MQTT, Matter, ESPHome, our own platforms) cannot starve MainThread.
         if self.area_ids:
-            self._unsubs.append(
-                self.hass.bus.async_listen(
-                    er.EVENT_ENTITY_REGISTRY_UPDATED,
-                    self._async_on_registry_updated,
-                )
-            )
-            self._unsubs.append(
-                self.hass.bus.async_listen(
-                    dr.EVENT_DEVICE_REGISTRY_UPDATED,
-                    self._async_on_registry_updated,
-                )
-            )
-            label_event = getattr(lr, "EVENT_LABEL_REGISTRY_UPDATED", None)
-            if label_event:
-                self._unsubs.append(
-                    self.hass.bus.async_listen(
-                        label_event,
-                        self._async_on_registry_updated,
+            if getattr(self.hass, "is_running", True):
+                self._attach_registry_listeners()
+            else:
+                self._core_unsubs.append(
+                    self.hass.bus.async_listen_once(
+                        EVENT_HOMEASSISTANT_STARTED,
+                        self._async_on_ha_started,
                     )
                 )
 
-    def _detach_listeners(self) -> None:
-        while self._unsubs:
-            unsub = self._unsubs.pop()
+    def _attach_registry_listeners(self) -> None:
+        """Listen for post-boot Area/Label changes (filtered + debounced)."""
+        self._core_unsubs.append(
+            self.hass.bus.async_listen(
+                er.EVENT_ENTITY_REGISTRY_UPDATED,
+                self._async_on_entity_registry_updated,
+            )
+        )
+        self._core_unsubs.append(
+            self.hass.bus.async_listen(
+                dr.EVENT_DEVICE_REGISTRY_UPDATED,
+                self._async_on_device_registry_updated,
+            )
+        )
+        label_event = getattr(lr, "EVENT_LABEL_REGISTRY_UPDATED", None)
+        if label_event:
+            self._core_unsubs.append(
+                self.hass.bus.async_listen(
+                    label_event,
+                    self._async_on_label_registry_updated,
+                )
+            )
+
+    @callback
+    def _async_on_ha_started(self, _event: Event) -> None:
+        """Run one clean post-boot discovery refresh and enable debounced sync."""
+        self._attach_registry_listeners()
+        self._schedule_registry_refresh(delay=2.0)
+
+    def _detach_device_listeners(self) -> None:
+        while self._device_unsubs:
+            unsub = self._device_unsubs.pop()
+            unsub()
+
+    def _detach_core_listeners(self) -> None:
+        while self._core_unsubs:
+            unsub = self._core_unsubs.pop()
             unsub()
 
     def _clear_all_timers(self) -> None:
         for attr in (
+            "_registry_refresh_timer",
             "_hold_timer",
             "_cooldown_timer",
             "_snooze_timer",
@@ -546,6 +582,60 @@ class RoomController:
         if self._cooldown_timer is not None:
             self._cooldown_timer()
             self._cooldown_timer = None
+
+    # ------------------------------------------------------------------
+    # Silent State Restoration (used in entity async_added_to_hass)
+    # ------------------------------------------------------------------
+
+    def restore_automation_enabled(self, enabled: bool) -> None:
+        """Restore persisted automation toggle silently without triggering side effects."""
+        self._automation_enabled = enabled
+
+    def restore_daylight_control_enabled(self, enabled: bool) -> None:
+        """Restore persisted daylight control toggle silently."""
+        self._daylight_control_enabled = enabled
+
+    def restore_daylight_harvesting_enabled(self, enabled: bool) -> None:
+        """Restore persisted daylight harvesting toggle silently."""
+        self._daylight_harvesting_enabled = enabled
+        self._daylight.update_config(self._build_daylight_config())
+
+    def restore_auto_movie_enabled(self, enabled: bool) -> None:
+        """Restore persisted auto-movie toggle silently."""
+        self._auto_movie_enabled = enabled
+
+    def restore_door_entry_enabled(self, enabled: bool) -> None:
+        """Restore persisted door entry trigger toggle silently."""
+        self._door_entry_enabled = enabled
+
+    def restore_occupancy_hold_seconds(self, seconds: float) -> None:
+        """Restore persisted occupancy hold silently."""
+        self._occupancy_hold_seconds = max(0.0, float(seconds))
+
+    def restore_cooldown_seconds(self, seconds: float) -> None:
+        """Restore persisted cooldown duration silently."""
+        self._cooldown_seconds = max(0.0, float(seconds))
+
+    def restore_dark_threshold_lux(self, lux: float) -> None:
+        """Restore persisted dark threshold silently."""
+        self._dark_threshold_lux = max(0.0, float(lux))
+        self._daylight.update_config(self._build_daylight_config())
+
+    def restore_bright_threshold_lux(self, lux: float) -> None:
+        """Restore persisted bright threshold silently."""
+        self._bright_threshold_lux = max(self._dark_threshold_lux + 20.0, float(lux))
+        self._daylight.update_config(self._build_daylight_config())
+
+    def restore_min_on_dwell_minutes(self, minutes: float) -> None:
+        """Restore persisted min on dwell silently."""
+        self._min_on_dwell_minutes = max(0.0, float(minutes))
+        self._daylight.update_config(self._build_daylight_config())
+
+    def restore_mood(self, mood: str) -> None:
+        """Restore persisted mood silently."""
+        if mood in MOODS_LIST:
+            self._mood = mood
+            self._previous_mood = mood
 
     # ------------------------------------------------------------------
     # Public Controls (Entities & Services)
@@ -957,11 +1047,79 @@ class RoomController:
 
         self._notify_listeners()
 
+    # Relevant registry fields that can affect discovery or light role classification
+    _RELEVANT_ENTITY_CHANGES = frozenset(
+        {
+            "area_id",
+            "device_id",
+            "labels",
+            "disabled_by",
+            "hidden_by",
+            "name",
+            "device_class",
+            "original_device_class",
+        }
+    )
+    _RELEVANT_DEVICE_CHANGES = frozenset({"area_id", "labels"})
+
     @callback
-    def _async_on_registry_updated(self, event: Event) -> None:
+    def _async_on_entity_registry_updated(self, event: Event) -> None:
+        """Schedule debounced refresh ONLY for relevant non-Lumina entity changes."""
+        entity_id = event.data.get("entity_id") or ""
+        if not entity_id:
+            return
+        # Ignore irrelevant domains completely
+        domain = entity_id.split(".", 1)[0]
+        if domain not in ("light", "binary_sensor", "sensor", "media_player", "select"):
+            return
+        # Ignore our own lumina_mood entities!
+        entity_reg = er.async_get(self.hass)
+        entry = entity_reg.entities.get(entity_id)
+        if entry is not None and getattr(entry, "platform", None) == "lumina_mood":
+            return
+        action = event.data.get("action")
+        if action == "update":
+            changes = event.data.get("changes") or {}
+            if not (set(changes) & self._RELEVANT_ENTITY_CHANGES):
+                return
+        self._schedule_registry_refresh()
+
+    @callback
+    def _async_on_device_registry_updated(self, event: Event) -> None:
+        """Schedule debounced refresh ONLY when device area or labels change."""
+        action = event.data.get("action")
+        if action == "update":
+            changes = event.data.get("changes") or {}
+            if not (set(changes) & self._RELEVANT_DEVICE_CHANGES):
+                return
+        self._schedule_registry_refresh()
+
+    @callback
+    def _async_on_label_registry_updated(self, _event: Event) -> None:
+        """Schedule debounced refresh when HA Labels are created/renamed/deleted."""
+        self._schedule_registry_refresh()
+
+    def _schedule_registry_refresh(self, *, delay: float = 2.0) -> None:
+        """Debounce registry refreshes so bursts coalesce into a single scan."""
+        if self._registry_refresh_timer is not None:
+            self._registry_refresh_timer()
+            self._registry_refresh_timer = None
+        self._registry_refresh_timer = async_call_later(
+            self.hass,
+            delay,
+            self._async_run_registry_refresh,
+        )
+
+    @callback
+    def _async_run_registry_refresh(self, _now: datetime) -> None:
+        """Apply debounced device re-discovery; re-attach device listeners only if changed."""
+        self._registry_refresh_timer = None
+        previous_devices = self.devices
         self._refresh_devices()
-        self._attach_listeners()
-        self._notify_listeners()
+        if self.devices != previous_devices:
+            self._attach_device_listeners()
+            self._sensor_occupied = self._compute_any_occupancy_on()
+            self._notify_listeners()
 
     # ------------------------------------------------------------------
     # Timers

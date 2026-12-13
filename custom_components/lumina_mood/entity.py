@@ -31,7 +31,7 @@ class LuminaEntity(Entity):
             name=f"{self._controller.room_name} Lumina",
             manufacturer="Lumina Mood",
             model="Adaptive Room Lighting Controller",
-            sw_version="0.3.0",
+            sw_version="0.3.1",
         )
         # Only set suggested_area for single-area rooms so HA does not auto-create
         # a synthetic Area name for multi-area open-plan spaces (e.g. "Kitchen & Dining").
@@ -58,5 +58,6 @@ class LuminaEntity(Entity):
 
     @callback
     def _handle_update(self) -> None:
-        """Write updated state to Home Assistant."""
-        self.async_write_ha_state()
+        """Write updated state to Home Assistant if entity is registered."""
+        if self.hass is not None and self.entity_id is not None:
+            self.async_write_ha_state()

@@ -51,6 +51,7 @@ def _install_ha_stubs() -> None:
 
     # homeassistant.const
     const = _mod("homeassistant.const")
+    const.EVENT_HOMEASSISTANT_STARTED = "homeassistant_started"
     const.STATE_ON = "on"
     const.STATE_OFF = "off"
     const.ATTR_ENTITY_ID = "entity_id"
@@ -347,15 +348,30 @@ class FakeBus:
 
     def async_fire(self, event_type: str, event_data: dict[str, Any]) -> None:
         self.events.append((event_type, dict(event_data)))
+        event = Event(event_type, dict(event_data))
+        for et, cb in list(self._listeners):
+            if et == event_type:
+                cb(event)
 
     def async_listen(self, event_type: str, callback_fn: Any):
         pair = (event_type, callback_fn)
         self._listeners.append(pair)
         return lambda: self._listeners.remove(pair) if pair in self._listeners else None
 
+    def async_listen_once(self, event_type: str, callback_fn: Any):
+        def _once(event: Any) -> None:
+            if pair in self._listeners:
+                self._listeners.remove(pair)
+            callback_fn(event)
+
+        pair = (event_type, _once)
+        self._listeners.append(pair)
+        return lambda: self._listeners.remove(pair) if pair in self._listeners else None
+
 
 class FakeHass:
-    def __init__(self) -> None:
+    def __init__(self, *, is_running: bool = True) -> None:
+        self.is_running = is_running
         self.states = FakeStates(self)
         self.services = FakeServices(self)
         self.bus = FakeBus()
@@ -894,6 +910,67 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         attrs = ctrl.diagnostic_attributes
         self.assertEqual(attrs["door_sensors"], ["binary_sensor.bath_door"])
         self.assertIn("light.bath_mirror", attrs["light_classification"])
+
+        await ctrl.async_stop()
+
+    async def test_registry_event_storm_is_filtered_and_debounced(self) -> None:
+        """500 burst entity_registry_updated events must NEVER run synchronous scans."""
+        hass = FakeHass(is_running=False)
+        hass.area_registry.areas["hall"] = FakeAreaEntry("hall", "Hall")
+        hass.entity_registry.entities = {
+            "light.hall_main": FakeEntityEntry(
+                "light.hall_main", "light", area_id="hall", original_name="Hall"
+            ),
+        }
+        entry = FakeConfigEntry(
+            entry_id="entry_hall",
+            title="Hall",
+            data={CONF_AREA_IDS: ["hall"], CONF_NAME: "Hall"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        refresh_calls = 0
+        orig_refresh = ctrl._refresh_devices
+
+        def _counted_refresh() -> None:
+            nonlocal refresh_calls
+            refresh_calls += 1
+            orig_refresh()
+
+        ctrl._refresh_devices = _counted_refresh  # type: ignore[method-assign]
+        await ctrl.async_start()
+        self.assertEqual(refresh_calls, 1)  # Only initial startup scan
+
+        # During HA boot (before homeassistant_started), 500 registry events do NOTHING
+        for i in range(500):
+            hass.bus.async_fire(
+                "entity_registry_updated",
+                {"action": "create", "entity_id": f"light.boot_bulb_{i}"},
+            )
+        self.assertEqual(refresh_calls, 1)
+        self.assertEqual(len(hass.pending_timers), 0)
+
+        # Once HA finishes starting, one single debounced refresh is scheduled
+        hass.is_running = True
+        hass.bus.async_fire("homeassistant_started", {})
+        self.assertEqual(refresh_calls, 1)  # Still debounced, not synchronous!
+
+        # Even a 500-event post-boot burst (e.g. Zigbee2MQTT reload) coalesces to 1 timer!
+        for i in range(500):
+            hass.bus.async_fire(
+                "entity_registry_updated",
+                {
+                    "action": "update",
+                    "entity_id": f"light.z2m_{i}",
+                    "changes": {"area_id": "hall"},
+                },
+            )
+        self.assertEqual(refresh_calls, 1)
+        debounce_timers = [fn for secs, fn in hass.pending_timers if secs == 2.0]
+        self.assertEqual(len(debounce_timers), 1)
+
+        # Fire the single coalesced debounce timer -> exactly 1 refresh!
+        debounce_timers[0](datetime.now(UTC))
+        self.assertEqual(refresh_calls, 2)
 
         await ctrl.async_stop()
 
