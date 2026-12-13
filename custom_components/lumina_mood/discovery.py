@@ -21,6 +21,7 @@ from .const import (
     DOMAIN,
     LABEL_ACCENT_ALIASES,
     LABEL_EXCLUDE_ALIASES,
+    LABEL_NO_NIGHT_ALIASES,
     LABEL_PRIMARY_ALIASES,
     LABEL_SECONDARY_ALIASES,
 )
@@ -109,6 +110,7 @@ class AreaDevices:
     weather_entity: str | None
     door_sensors: tuple[str, ...] = ()
     excluded_lights: tuple[str, ...] = ()
+    no_night_lights: tuple[str, ...] = ()
     light_reasons: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -396,6 +398,7 @@ def discover_areas_devices(
     primary: list[str] = []
     secondary: list[str] = []
     accent: list[str] = []
+    no_night: list[str] = []
     reasons: dict[str, str] = {}
 
     for eid, name, tags in filtered_lights:
@@ -404,7 +407,12 @@ def discover_areas_devices(
         role, reason = classify_light_with_reason(
             eid, name, has_gradient_select=has_grad, labels=tags
         )
-        reasons[eid] = f"{role} ({reason})"
+        is_no_night = bool(tags & LABEL_NO_NIGHT_ALIASES)
+        if is_no_night:
+            no_night.append(eid)
+            reasons[eid] = f"{role} ({reason}, no_night)"
+        else:
+            reasons[eid] = f"{role} ({reason})"
         if role == "accent":
             accent.append(eid)
         elif role == "secondary":
@@ -419,7 +427,8 @@ def discover_areas_devices(
             primary = [only_eid]
             secondary = []
             accent = []
-            reasons[only_eid] = "primary (single_light_room)"
+            suffix = ", no_night" if only_eid in no_night else ""
+            reasons[only_eid] = f"primary (single_light_room{suffix})"
 
     all_excluded = sorted(excluded | labeled_excluded_lights)
     return AreaDevices(
@@ -432,6 +441,7 @@ def discover_areas_devices(
         weather_entity=weather_entity,
         door_sensors=tuple(sorted(set(doors))),
         excluded_lights=tuple(all_excluded),
+        no_night_lights=tuple(sorted(set(no_night))),
         light_reasons=reasons,
     )
 

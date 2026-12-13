@@ -50,6 +50,7 @@ from .const import (
     EVENT_STATE_CHANGED,
     MOOD_AUTO,
     MOOD_MOVIE,
+    MOOD_NIGHT,
     MOODS_LIST,
     STATE_COOLDOWN,
     STATE_MANUAL_OVERRIDE,
@@ -317,6 +318,7 @@ class RoomController:
             "primary_lights": list(self.devices.primary_lights),
             "secondary_lights": list(self.devices.secondary_lights),
             "accent_lights": list(self.devices.accent_lights),
+            "no_night_lights": list(self.devices.no_night_lights),
             "excluded_lights": list(self.devices.excluded_lights),
             "light_classification": dict(self.devices.light_reasons),
             "media_players": list(self.devices.media_players),
@@ -431,6 +433,7 @@ class RoomController:
             weather_entity=weather_entity,
             door_sensors=_pick_list(CONF_DOOR_SENSORS, discovered.door_sensors),
             excluded_lights=discovered.excluded_lights,
+            no_night_lights=discovered.no_night_lights,
             light_reasons=reasons,
         )
 
@@ -1160,11 +1163,15 @@ class RoomController:
         self._manual_override = False
         if not self._should_suppress_for_daylight():
             profile = self.current_profile.for_cooldown()
+            primary, secondary, accent, off_lights = self._resolve_lights_for_profile(
+                profile
+            )
             await self._light_engine.apply_profile(
                 profile,
-                primary_lights=self.devices.primary_lights,
-                secondary_lights=self.devices.secondary_lights,
-                accent_lights=self.devices.accent_lights,
+                primary_lights=primary,
+                secondary_lights=secondary,
+                accent_lights=accent,
+                off_lights=off_lights,
                 reroll_gradients=False,
             )
             self._daylight.set_lights_state(
@@ -1317,23 +1324,65 @@ class RoomController:
 
         mean_pct = round(profile.mean_brightness_fraction() * 100)
         primary_kelvin = profile.primary.color_temp_kelvin if profile.primary else None
+        primary, secondary, accent, off_lights = self._resolve_lights_for_profile(profile)
 
         await self._light_engine.apply_profile(
             profile,
-            primary_lights=self.devices.primary_lights,
-            secondary_lights=self.devices.secondary_lights,
-            accent_lights=self.devices.accent_lights,
+            primary_lights=primary,
+            secondary_lights=secondary,
+            accent_lights=accent,
+            off_lights=off_lights,
             reroll_gradients=reroll_gradients,
         )
         self._last_applied_brightness_pct = mean_pct
         self._last_applied_kelvin = primary_kelvin
         self._last_harvest_apply_ts = time.monotonic()
         self._daylight.set_lights_state(
-            lights_on=True,
+            lights_on=bool(primary or secondary or accent),
             brightness_fraction=profile.mean_brightness_fraction(),
             now=time.monotonic(),
         )
         return profile
+
+    def _resolve_lights_for_profile(
+        self, profile: MoodProfile
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Return (primary, secondary, accent, off_lights) respecting night-mode guards.
+
+        In `night` mood or late-night circadian (`auto_night`):
+        1. Any light tagged `lumina_no_night` / `lumina_day_only` is ALWAYS forced OFF.
+        2. When secondary or accent lights are available for night, primary (overhead)
+           lights are automatically kept OFF so only soft ambient/accent lights turn on.
+        """
+        is_night = self._mood == MOOD_NIGHT or profile.name == "auto_night"
+        if not is_night:
+            return (
+                self.devices.primary_lights,
+                self.devices.secondary_lights,
+                self.devices.accent_lights,
+                (),
+            )
+
+        no_night_set = set(self.devices.no_night_lights)
+        primary = tuple(
+            lid for lid in self.devices.primary_lights if lid not in no_night_set
+        )
+        secondary = tuple(
+            lid for lid in self.devices.secondary_lights if lid not in no_night_set
+        )
+        accent = tuple(
+            lid for lid in self.devices.accent_lights if lid not in no_night_set
+        )
+        off_lights: list[str] = [
+            lid for lid in self.devices.all_lights if lid in no_night_set
+        ]
+
+        # If ambient/accent lights can illuminate the room at night, keep primary OFF
+        if primary and (secondary or accent):
+            off_lights.extend(primary)
+            primary = ()
+
+        return primary, secondary, accent, tuple(dict.fromkeys(off_lights))
 
     async def _async_maybe_apply_harvesting(
         self, *, check_circadian: bool = False

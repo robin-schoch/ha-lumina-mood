@@ -205,7 +205,9 @@ from custom_components.lumina_mood.const import (
     CONF_AREA_IDS,
     CONF_NAME,
     MOOD_AUTO,
+    MOOD_DAY,
     MOOD_MOVIE,
+    MOOD_NIGHT,
     STATE_COOLDOWN,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
@@ -971,6 +973,102 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         # Fire the single coalesced debounce timer -> exactly 1 refresh!
         debounce_timers[0](datetime.now(UTC))
         self.assertEqual(refresh_calls, 2)
+
+        await ctrl.async_stop()
+
+    async def test_no_night_label_and_night_primary_suppression(self) -> None:
+        """`lumina_no_night` stays guaranteed OFF at night; primary stays off when ambient exists."""
+        hass = FakeHass()
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry("bedroom", "Bedroom")
+        hass.label_registry.labels = {
+            "lbl_no_night": FakeLabelEntry("lbl_no_night", "Lumina No Night"),
+        }
+        hass.entity_registry.entities = {
+            "binary_sensor.bed_occ": FakeEntityEntry(
+                "binary_sensor.bed_occ", "binary_sensor", area_id="bedroom", device_class="occupancy"
+            ),
+            "light.bed_ceiling": FakeEntityEntry(
+                "light.bed_ceiling", "light", area_id="bedroom", original_name="Bedroom Ceiling"
+            ),
+            "light.bed_bright_lamp": FakeEntityEntry(
+                "light.bed_bright_lamp",
+                "light",
+                area_id="bedroom",
+                original_name="Desk Lamp",
+                labels={"lbl_no_night"},
+            ),
+            "light.bed_night_strip": FakeEntityEntry(
+                "light.bed_night_strip", "light", area_id="bedroom", original_name="Bed Strip"
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.bed_occ", "off", fire=False)
+        for lid in ("light.bed_ceiling", "light.bed_bright_lamp", "light.bed_night_strip"):
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_bedroom",
+            title="Bedroom",
+            data={CONF_AREA_IDS: ["bedroom"], CONF_NAME: "Bedroom"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+        self.assertEqual(ctrl.devices.no_night_lights, ("light.bed_bright_lamp",))
+
+        # 1. In DAY mood, ALL lights turn on (including the `lumina_no_night` lamp)
+        await ctrl.async_set_mood(MOOD_DAY)
+        hass.states.set("binary_sensor.bed_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.bed_bright_lamp").state, "on")
+        self.assertEqual(hass.states.get("light.bed_night_strip").state, "on")
+
+        # 2. Switch to NIGHT mood -> `lumina_no_night` lamp AND overhead primary turn OFF,
+        # while soft accent bed strip stays ON!
+        await ctrl.async_set_mood(MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_bright_lamp").state, "off")
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.bed_night_strip").state, "on")
+
+        await ctrl.async_stop()
+
+    async def test_single_no_night_light_stays_off_in_night_mode(self) -> None:
+        """A single non-dimmable ceiling light tagged `lumina_no_night` NEVER turns on at night."""
+        hass = FakeHass()
+        hass.area_registry.areas["closet"] = FakeAreaEntry("closet", "Ankleide")
+        hass.label_registry.labels = {
+            "lbl_day_only": FakeLabelEntry("lbl_day_only", "lumina_no_night"),
+        }
+        hass.entity_registry.entities = {
+            "binary_sensor.closet_occ": FakeEntityEntry(
+                "binary_sensor.closet_occ", "binary_sensor", area_id="closet", device_class="occupancy"
+            ),
+            "light.closet_relay": FakeEntityEntry(
+                "light.closet_relay",
+                "light",
+                area_id="closet",
+                original_name="Ankleide Decke",
+                labels={"lbl_day_only"},
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.closet_occ", "off", fire=False)
+        hass.states.set(
+            "light.closet_relay", "off", {"supported_color_modes": ["onoff"]}, fire=False
+        )
+
+        entry = FakeConfigEntry(
+            entry_id="entry_closet",
+            title="Ankleide",
+            data={CONF_AREA_IDS: ["closet"], CONF_NAME: "Ankleide"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+        await ctrl.async_set_mood(MOOD_NIGHT)
+
+        hass.states.set("binary_sensor.closet_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.closet_relay").state, "off")
 
         await ctrl.async_stop()
 

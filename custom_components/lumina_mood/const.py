@@ -25,6 +25,9 @@ LABEL_SECONDARY_ALIASES: frozenset[str] = frozenset(
     {"lumina_secondary", "secondary", "lumina_ambient"}
 )
 LABEL_ACCENT_ALIASES: frozenset[str] = frozenset({"lumina_accent", "accent"})
+LABEL_NO_NIGHT_ALIASES: frozenset[str] = frozenset(
+    {"lumina_no_night", "lumina_day_only", "no_night", "day_only"}
+)
 LABEL_EXCLUDE_ALIASES: frozenset[str] = frozenset(
     {"lumina_exclude", "lumina_ignore", "lumina_skip"}
 )

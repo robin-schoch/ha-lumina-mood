@@ -241,9 +241,10 @@ class LightEngine:
         primary_lights: tuple[str, ...],
         secondary_lights: tuple[str, ...],
         accent_lights: tuple[str, ...],
+        off_lights: tuple[str, ...] = (),
         reroll_gradients: bool = False,
     ) -> None:
-        """Apply a MoodProfile across primary, secondary, and accent light groups."""
+        """Apply a MoodProfile across primary, secondary, accent, and off light groups."""
         async with self._arbitrator.lock:
             tasks = [
                 self._apply_group(primary_lights, profile.primary, reroll_gradients=False),
@@ -254,6 +255,8 @@ class LightEngine:
                     accent_lights, profile.accent, reroll_gradients=reroll_gradients
                 ),
             ]
+            if off_lights:
+                tasks.append(self._apply_group(off_lights, None, reroll_gradients=False))
             await asyncio.gather(*tasks)
 
     async def turn_off_lights(

@@ -186,6 +186,7 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
         if not dev.all_lights:
             return "None"
 
+        no_night_set = set(dev.no_night_lights)
         items: list[str] = []
         for code, group in (
             ("P", dev.primary_lights),
@@ -198,7 +199,8 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
                 brightness = st.attributes.get("brightness") if st is not None else None
                 if state_str == "on" and isinstance(brightness, (int, float)):
                     state_str = f"on {round(brightness * 100 / 255)}%"
-                items.append(f"{_short_id(eid)} [{code}:{state_str}]")
+                tag_suffix = "|day-only" if eid in no_night_set else ""
+                items.append(f"{_short_id(eid)} [{code}:{state_str}{tag_suffix}]")
         return _join_truncated(items)
 
     @property
@@ -260,6 +262,7 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
             "primary_lights": list(dev.primary_lights),
             "secondary_lights": list(dev.secondary_lights),
             "accent_lights": list(dev.accent_lights),
+            "no_night_lights": list(dev.no_night_lights),
             "excluded_lights": list(dev.excluded_lights),
             "classification": dict(dev.light_reasons),
         }
