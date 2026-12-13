@@ -135,6 +135,15 @@
       },
       "active_sensors": {
         "name": "Active Sensors"
+      },
+      "occupancy_sensors": {
+        "name": "Occupancy Sensors"
+      },
+      "door_sensors": {
+        "name": "Door Sensors"
+      },
+      "illuminance_sensors": {
+        "name": "Illuminance Sensors"
       }
     },
     "switch": {

@@ -42,8 +42,35 @@ async def async_setup_entry(
             LearnedLightContributionSensor(controller),
             ManagedLightsSensor(controller),
             ActiveSensorsSensor(controller),
+            OccupancySensorsSensor(controller),
+            DoorSensorsSensor(controller),
+            IlluminanceSensorsSensor(controller),
         ]
     )
+
+
+def _short_id(entity_id: str) -> str:
+    """Return the compact object_id portion of an entity_id (after the dot)."""
+    return entity_id.split(".", 1)[-1]
+
+
+def _join_truncated(items: list[str], *, max_len: int = 250) -> str:
+    """Join display items with ', ' while strictly respecting HA's 255-char state limit."""
+    if not items:
+        return "None"
+    shown: list[str] = []
+    for idx, item in enumerate(items):
+        remaining = len(items) - idx - 1
+        suffix = f", +{remaining} more" if remaining > 0 else ""
+        candidate = ", ".join([*shown, item])
+        if len(candidate) + len(suffix) <= max_len:
+            shown.append(item)
+        else:
+            left = len(items) - len(shown)
+            if shown:
+                return f"{', '.join(shown)}, +{left} more"
+            return item[: max_len - 3] + "..."
+    return ", ".join(shown)
 
 
 class LightingStateSensor(LuminaEntity, SensorEntity):
@@ -153,20 +180,26 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        """Return concise summary of selected lights by role."""
+        """Return visible list of selected lights with role (P/S/A) and live state."""
         dev = self._controller.devices
-        total = len(dev.all_lights)
-        if total == 0:
+        hass = self._controller.hass
+        if not dev.all_lights:
             return "None"
-        parts: list[str] = []
-        if dev.primary_lights:
-            parts.append(f"{len(dev.primary_lights)} primary")
-        if dev.secondary_lights:
-            parts.append(f"{len(dev.secondary_lights)} secondary")
-        if dev.accent_lights:
-            parts.append(f"{len(dev.accent_lights)} accent")
-        noun = "light" if total == 1 else "lights"
-        return f"{total} {noun} ({', '.join(parts)})"
+
+        items: list[str] = []
+        for code, group in (
+            ("P", dev.primary_lights),
+            ("S", dev.secondary_lights),
+            ("A", dev.accent_lights),
+        ):
+            for eid in group:
+                st = hass.states.get(eid)
+                state_str = st.state if st is not None else "missing"
+                brightness = st.attributes.get("brightness") if st is not None else None
+                if state_str == "on" and isinstance(brightness, (int, float)):
+                    state_str = f"on {round(brightness * 100 / 255)}%"
+                items.append(f"{_short_id(eid)} [{code}:{state_str}]")
+        return _join_truncated(items)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -318,4 +351,115 @@ class ActiveSensorsSensor(LuminaEntity, SensorEntity):
             "illuminance_sensors": list(dev.illuminance_sensors),
             "media_players": list(dev.media_players),
             "weather_entity": dev.weather_entity,
+        }
+
+
+class OccupancySensorsSensor(LuminaEntity, SensorEntity):
+    """Visible list of picked-up occupancy/motion/presence sensors and their live states."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, controller: RoomController) -> None:
+        """Initialize sensor."""
+        super().__init__(controller, "occupancy_sensors")
+
+    @property
+    def native_value(self) -> str:
+        """Return compact list of occupancy sensors and current on/off states."""
+        hass = self._controller.hass
+        items = [
+            f"{_short_id(eid)}: {(st.state if (st := hass.states.get(eid)) is not None else 'missing')}"
+            for eid in self._controller.devices.occupancy_sensors
+        ]
+        return _join_truncated(items)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose full entity IDs and states."""
+        hass = self._controller.hass
+        return {
+            "entities": [
+                {
+                    "entity_id": eid,
+                    "state": st.state if (st := hass.states.get(eid)) is not None else "missing",
+                }
+                for eid in self._controller.devices.occupancy_sensors
+            ]
+        }
+
+
+class DoorSensorsSensor(LuminaEntity, SensorEntity):
+    """Visible list of picked-up door entry sensors and their live states."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, controller: RoomController) -> None:
+        """Initialize sensor."""
+        super().__init__(controller, "door_sensors")
+
+    @property
+    def native_value(self) -> str:
+        """Return compact list of door sensors and current open/closed states."""
+        hass = self._controller.hass
+        items = [
+            f"{_short_id(eid)}: {(st.state if (st := hass.states.get(eid)) is not None else 'missing')}"
+            for eid in self._controller.devices.door_sensors
+        ]
+        return _join_truncated(items)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose full entity IDs and states."""
+        hass = self._controller.hass
+        return {
+            "entities": [
+                {
+                    "entity_id": eid,
+                    "state": st.state if (st := hass.states.get(eid)) is not None else "missing",
+                }
+                for eid in self._controller.devices.door_sensors
+            ]
+        }
+
+
+class IlluminanceSensorsSensor(LuminaEntity, SensorEntity):
+    """Visible list of picked-up illuminance (lux) sensors and their live readings."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, controller: RoomController) -> None:
+        """Initialize sensor."""
+        super().__init__(controller, "illuminance_sensors")
+
+    @property
+    def native_value(self) -> str:
+        """Return compact list of lux sensors and current readings."""
+        hass = self._controller.hass
+        items: list[str] = []
+        for eid in self._controller.devices.illuminance_sensors:
+            st = hass.states.get(eid)
+            if st is None:
+                items.append(f"{_short_id(eid)}: missing")
+            else:
+                unit = st.attributes.get("unit_of_measurement") or "lx"
+                val = (
+                    f"{st.state} {unit}"
+                    if st.state not in ("unavailable", "unknown")
+                    else st.state
+                )
+                items.append(f"{_short_id(eid)}: {val}")
+        return _join_truncated(items)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose full entity IDs and states."""
+        hass = self._controller.hass
+        return {
+            "entities": [
+                {
+                    "entity_id": eid,
+                    "state": st.state if (st := hass.states.get(eid)) is not None else "missing",
+                }
+                for eid in self._controller.devices.illuminance_sensors
+            ]
         }

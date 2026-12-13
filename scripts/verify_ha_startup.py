@@ -296,15 +296,30 @@ async def run_integration_test(config_dir: Path) -> None:
 
         managed_lights = hass.states.get("sensor.kitchen_dining_room_lumina_managed_lights")
         active_sensors = hass.states.get("sensor.kitchen_dining_room_lumina_active_sensors")
+        occ_sensors = hass.states.get("sensor.kitchen_dining_room_lumina_occupancy_sensors")
+        door_sensors = hass.states.get("sensor.kitchen_dining_room_lumina_door_sensors")
+        lux_sensors = hass.states.get("sensor.kitchen_dining_room_lumina_illuminance_sensors")
         lighting_state = hass.states.get("sensor.kitchen_dining_room_lumina_lighting_state")
         assert managed_lights is not None, "Managed Lights sensor not found"
         assert active_sensors is not None, "Active Sensors sensor not found"
+        assert occ_sensors is not None, "Occupancy Sensors sensor not found"
+        assert door_sensors is not None, "Door Sensors sensor not found"
+        assert lux_sensors is not None, "Illuminance Sensors sensor not found"
         assert lighting_state is not None, "Lighting State sensor not found"
 
         ml_attrs = managed_lights.attributes
         as_attrs = active_sensors.attributes
-        print(f"        Managed Lights: {managed_lights.state}")
-        print(f"        Active Sensors: {active_sensors.state}")
+        print(f"        Managed Lights:      {managed_lights.state}")
+        print(f"        Occupancy Sensors:   {occ_sensors.state}")
+        print(f"        Door Sensors:        {door_sensors.state}")
+        print(f"        Illuminance Sensors: {lux_sensors.state}")
+
+        assert "kitchen_ceiling [P:" in managed_lights.state, managed_lights.state
+        assert "dining_table_lamp [S:" in managed_lights.state, managed_lights.state
+        assert "dining_wall_bar [A:" in managed_lights.state, managed_lights.state
+        assert "kitchen_occupancy:" in occ_sensors.state, occ_sensors.state
+        assert "kitchen_door:" in door_sensors.state, door_sensors.state
+        assert "kitchen_illuminance:" in lux_sensors.state, lux_sensors.state
 
         assert ml_attrs["primary_lights"] == ["light.kitchen_ceiling"], ml_attrs
         assert ml_attrs["secondary_lights"] == ["light.dining_table_lamp"], ml_attrs
@@ -449,9 +464,10 @@ async def run_cold_restart_test(config_dir: Path) -> None:
             f"Persisted entry failed to load on cold restart: {entries[0].state}"
         )
         managed_lights = hass.states.get("sensor.kitchen_dining_room_lumina_managed_lights")
-        assert managed_lights is not None and "3 lights" in managed_lights.state, (
-            f"Unexpected Managed Lights state on cold restart: {managed_lights}"
-        )
+        assert (
+            managed_lights is not None
+            and "kitchen_ceiling [P:" in managed_lights.state
+        ), f"Unexpected Managed Lights state on cold restart: {managed_lights}"
         print(
             f"        Cold restart loaded cleanly in {time.monotonic() - t0:.2f}s "
             f"(Managed Lights: {managed_lights.state})"

@@ -83,6 +83,15 @@
       },
       "active_sensors": {
         "default": "mdi:radar"
+      },
+      "occupancy_sensors": {
+        "default": "mdi:motion-sensor"
+      },
+      "door_sensors": {
+        "default": "mdi:door-open"
+      },
+      "illuminance_sensors": {
+        "default": "mdi:brightness-5"
       }
     },
     "switch": {

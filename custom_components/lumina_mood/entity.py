@@ -31,7 +31,7 @@ class LuminaEntity(Entity):
             name=f"{self._controller.room_name} Lumina",
             manufacturer="Lumina Mood",
             model="Adaptive Room Lighting Controller",
-            sw_version="0.3.3",
+            sw_version="0.4.0",
         )
         # Only set suggested_area for single-area rooms so HA does not auto-create
         # a synthetic Area name for multi-area open-plan spaces (e.g. "Kitchen & Dining").
