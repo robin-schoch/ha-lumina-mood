@@ -205,7 +205,10 @@ from custom_components.lumina_mood.const import (
     CONF_AREA_IDS,
     CONF_NAME,
     MOOD_AUTO,
+    MOOD_CLEAN,
+    MOOD_COOK,
     MOOD_DAY,
+    MOOD_DINNER,
     MOOD_MOVIE,
     MOOD_NIGHT,
     STATE_COOLDOWN,
@@ -1132,6 +1135,76 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         await ctrl.async_set_mood(MOOD_DAY)
         self.assertEqual(hass.states.get("light.bed_ceiling").state, "on")
         self.assertEqual(hass.states.get("light.bed_lamp").state, "on")
+
+        await ctrl.async_stop()
+
+    async def test_only_mood_labels_for_kitchen_under_cabinet_light(self) -> None:
+        """Under-cabinet light tagged `lumina_only_cook` + `lumina_only_clean` stays OFF otherwise."""
+        hass = FakeHass()
+        hass.label_registry.labels = {
+            "lbl_cook": FakeLabelEntry("lbl_cook", "Lumina Only Cook"),
+            "lbl_clean": FakeLabelEntry("lbl_clean", "Lumina Only Clean"),
+        }
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Kitchen")
+        hass.entity_registry.entities = {
+            "binary_sensor.kitchen_occ": FakeEntityEntry(
+                "binary_sensor.kitchen_occ",
+                "binary_sensor",
+                area_id="kitchen",
+                device_class="occupancy",
+            ),
+            "light.kitchen_ceiling": FakeEntityEntry(
+                "light.kitchen_ceiling", "light", area_id="kitchen", original_name="Ceiling"
+            ),
+            "light.kitchen_under_cabinet": FakeEntityEntry(
+                "light.kitchen_under_cabinet",
+                "light",
+                area_id="kitchen",
+                original_name="Under Cabinet",
+                labels={"lbl_cook", "lbl_clean"},
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.kitchen_occ", "off", fire=False)
+        for lid in ("light.kitchen_ceiling", "light.kitchen_under_cabinet"):
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_kitchen_uc",
+            title="Kitchen",
+            data={CONF_AREA_IDS: ["kitchen"], CONF_NAME: "Kitchen"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+
+        self.assertEqual(
+            ctrl.devices.only_moods_by_light["light.kitchen_under_cabinet"],
+            ("clean", "cook"),
+        )
+
+        # 1. Enter kitchen in `auto` mood -> ceiling ON, under-cabinet stays OFF!
+        hass.states.set("binary_sensor.kitchen_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.kitchen_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.kitchen_under_cabinet").state, "off")
+
+        # 2. Switch to `cook` -> under-cabinet turns ON!
+        await ctrl.async_set_mood(MOOD_COOK)
+        self.assertEqual(hass.states.get("light.kitchen_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.kitchen_under_cabinet").state, "on")
+
+        # 3. Switch to `dinner` -> under-cabinet turns OFF!
+        await ctrl.async_set_mood(MOOD_DINNER)
+        self.assertEqual(hass.states.get("light.kitchen_under_cabinet").state, "off")
+
+        # 4. Switch to `clean` -> under-cabinet turns ON at bright task light!
+        await ctrl.async_set_mood(MOOD_CLEAN)
+        self.assertEqual(hass.states.get("light.kitchen_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.kitchen_under_cabinet").state, "on")
+
+        # 5. Back to `auto` -> under-cabinet turns OFF again!
+        await ctrl.async_set_mood(MOOD_AUTO)
+        self.assertEqual(hass.states.get("light.kitchen_under_cabinet").state, "off")
 
         await ctrl.async_stop()
 

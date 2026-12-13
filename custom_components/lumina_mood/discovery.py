@@ -22,9 +22,13 @@ from .const import (
     LABEL_ACCENT_ALIASES,
     LABEL_ALLOW_NIGHT_ALIASES,
     LABEL_EXCLUDE_ALIASES,
+    LABEL_NO_MOOD_PREFIXES,
     LABEL_NO_NIGHT_ALIASES,
+    LABEL_ONLY_MOOD_PREFIXES,
     LABEL_PRIMARY_ALIASES,
     LABEL_SECONDARY_ALIASES,
+    MOOD_NIGHT,
+    MOODS_LIST,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -112,6 +116,8 @@ class AreaDevices:
     door_sensors: tuple[str, ...] = ()
     excluded_lights: tuple[str, ...] = ()
     no_night_lights: tuple[str, ...] = ()
+    only_moods_by_light: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    blocked_moods_by_light: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     light_reasons: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -176,6 +182,37 @@ def resolve_area_tags(hass: HomeAssistant, area_id: str | None) -> set[str]:
         return set()
     raw_ids = {str(lbl) for lbl in (getattr(area, "labels", None) or ()) if lbl}
     return _resolve_label_ids_to_tags(hass, raw_ids)
+
+
+def parse_mood_tag_rules(tags: set[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Extract (only_moods, blocked_moods) from normalized HA Label tags.
+
+    Supports:
+    - `lumina_only_<mood>` / `only_<mood>` (e.g. `lumina_only_cook`, `lumina_only_clean`)
+    - `lumina_no_<mood>` / `no_<mood>` (e.g. `lumina_no_night`, `lumina_no_movie`)
+    - `lumina_day_only` / `day_only` (alias for blocking `night`)
+    """
+    valid_moods = set(MOODS_LIST)
+    only_moods: set[str] = set()
+    blocked_moods: set[str] = set()
+
+    for raw in tags:
+        tag = _normalize_tag(raw)
+        if tag in LABEL_NO_NIGHT_ALIASES:
+            blocked_moods.add(MOOD_NIGHT)
+            continue
+        for prefix in LABEL_ONLY_MOOD_PREFIXES:
+            if tag.startswith(prefix):
+                mood = tag[len(prefix) :]
+                if mood in valid_moods:
+                    only_moods.add(mood)
+        for prefix in LABEL_NO_MOOD_PREFIXES:
+            if tag.startswith(prefix):
+                mood = tag[len(prefix) :]
+                if mood in valid_moods:
+                    blocked_moods.add(mood)
+
+    return tuple(sorted(only_moods)), tuple(sorted(blocked_moods))
 
 
 def classify_light_with_reason(
@@ -421,6 +458,8 @@ def discover_areas_devices(
     secondary: list[str] = []
     accent: list[str] = []
     no_night: list[str] = []
+    only_moods_map: dict[str, tuple[str, ...]] = {}
+    blocked_moods_map: dict[str, tuple[str, ...]] = {}
     reasons: dict[str, str] = {}
 
     for eid, name, tags, light_area_id in filtered_lights:
@@ -429,17 +468,28 @@ def discover_areas_devices(
         role, reason = classify_light_with_reason(
             eid, name, has_gradient_select=has_grad, labels=tags
         )
+        only_moods, blocked_moods = parse_mood_tag_rules(tags)
+        blocked_set = set(blocked_moods)
+
         area_tags = area_tags_by_id.get(light_area_id or "", set())
         area_blocks_night = bool(area_tags & LABEL_NO_NIGHT_ALIASES) and not bool(
             tags & LABEL_ALLOW_NIGHT_ALIASES
         )
-        entity_blocks_night = bool(tags & LABEL_NO_NIGHT_ALIASES)
-        if entity_blocks_night or area_blocks_night:
-            no_night.append(eid)
-            night_reason = "no_night" if entity_blocks_night else "area_no_night"
-            reasons[eid] = f"{role} ({reason}, {night_reason})"
-        else:
-            reasons[eid] = f"{role} ({reason})"
+        if area_blocks_night:
+            blocked_set.add(MOOD_NIGHT)
+
+        reason_notes = [reason]
+        if only_moods:
+            only_moods_map[eid] = only_moods
+            reason_notes.append(f"only:{','.join(only_moods)}")
+        if blocked_set:
+            sorted_blocked = tuple(sorted(blocked_set))
+            blocked_moods_map[eid] = sorted_blocked
+            if MOOD_NIGHT in blocked_set:
+                no_night.append(eid)
+            reason_notes.append(f"no:{','.join(sorted_blocked)}")
+
+        reasons[eid] = f"{role} ({', '.join(reason_notes)})"
         if role == "accent":
             accent.append(eid)
         elif role == "secondary":
@@ -454,8 +504,12 @@ def discover_areas_devices(
             primary = [only_eid]
             secondary = []
             accent = []
-            suffix = ", no_night" if only_eid in no_night else ""
-            reasons[only_eid] = f"primary (single_light_room{suffix})"
+            extra: list[str] = ["single_light_room"]
+            if only_eid in only_moods_map:
+                extra.append(f"only:{','.join(only_moods_map[only_eid])}")
+            if only_eid in blocked_moods_map:
+                extra.append(f"no:{','.join(blocked_moods_map[only_eid])}")
+            reasons[only_eid] = f"primary ({', '.join(extra)})"
 
     all_excluded = sorted(excluded | labeled_excluded_lights)
     return AreaDevices(
@@ -469,6 +523,8 @@ def discover_areas_devices(
         door_sensors=tuple(sorted(set(doors))),
         excluded_lights=tuple(all_excluded),
         no_night_lights=tuple(sorted(set(no_night))),
+        only_moods_by_light=only_moods_map,
+        blocked_moods_by_light=blocked_moods_map,
         light_reasons=reasons,
     )
 

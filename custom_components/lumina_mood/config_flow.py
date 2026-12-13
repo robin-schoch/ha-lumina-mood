@@ -108,9 +108,6 @@ class LuminaMoodOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Allow optional overrides without ever requiring manual configuration."""
-        if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
-
         current = {**self.config_entry.data, **self.config_entry.options}
         area_ids = list(normalize_area_ids(current))
         discovered = discover_areas_devices(
@@ -118,6 +115,32 @@ class LuminaMoodOptionsFlow(OptionsFlow):
             area_ids,
             excluded_lights=set(current.get(CONF_EXCLUDED_LIGHTS) or ()),
         )
+
+        if user_input is not None:
+            cleaned = dict(user_input)
+            # When auto_discover is enabled, do NOT freeze unchanged auto-discovered
+            # lists into options—that way HA Labels and new Area devices keep syncing!
+            if cleaned.get(CONF_AUTO_DISCOVER, True):
+                new_areas = list(normalize_area_ids(cleaned))
+                new_excluded = set(cleaned.get(CONF_EXCLUDED_LIGHTS) or ())
+                fresh = discover_areas_devices(
+                    self.hass, new_areas, excluded_lights=new_excluded
+                )
+                for key, auto_vals in (
+                    (CONF_OCCUPANCY_SENSORS, fresh.occupancy_sensors),
+                    (CONF_DOOR_SENSORS, fresh.door_sensors),
+                    (CONF_ILLUMINANCE_SENSORS, fresh.illuminance_sensors),
+                    (CONF_PRIMARY_LIGHTS, fresh.primary_lights),
+                    (CONF_SECONDARY_LIGHTS, fresh.secondary_lights),
+                    (CONF_ACCENT_LIGHTS, fresh.accent_lights),
+                    (CONF_MEDIA_PLAYERS, fresh.media_players),
+                ):
+                    submitted = cleaned.get(key)
+                    if submitted is not None and set(submitted) == set(auto_vals):
+                        cleaned[key] = []
+                if cleaned.get(CONF_WEATHER_ENTITY) == fresh.weather_entity:
+                    cleaned[CONF_WEATHER_ENTITY] = None
+            return self.async_create_entry(title="", data=cleaned)
 
         def _default_list(key: str, fallback: tuple[str, ...]) -> list[str]:
             val = current.get(key)

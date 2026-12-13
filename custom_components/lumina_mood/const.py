@@ -31,6 +31,8 @@ LABEL_NO_NIGHT_ALIASES: frozenset[str] = frozenset(
 LABEL_ALLOW_NIGHT_ALIASES: frozenset[str] = frozenset(
     {"lumina_allow_night", "allow_night"}
 )
+LABEL_ONLY_MOOD_PREFIXES: tuple[str, ...] = ("lumina_only_", "only_")
+LABEL_NO_MOOD_PREFIXES: tuple[str, ...] = ("lumina_no_", "no_")
 LABEL_EXCLUDE_ALIASES: frozenset[str] = frozenset(
     {"lumina_exclude", "lumina_ignore", "lumina_skip"}
 )
@@ -44,6 +46,7 @@ MOOD_NIGHT = "night"
 MOOD_MOVIE = "movie"
 MOOD_DINNER = "dinner"
 MOOD_COOK = "cook"
+MOOD_CLEAN = "clean"
 MOOD_PARTY = "party"
 
 MOODS_LIST: list[str] = [
@@ -55,6 +58,7 @@ MOODS_LIST: list[str] = [
     MOOD_MOVIE,
     MOOD_DINNER,
     MOOD_COOK,
+    MOOD_CLEAN,
     MOOD_PARTY,
 ]
 

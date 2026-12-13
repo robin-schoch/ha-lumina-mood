@@ -320,6 +320,12 @@ class RoomController:
             "secondary_lights": list(self.devices.secondary_lights),
             "accent_lights": list(self.devices.accent_lights),
             "no_night_lights": list(self.devices.no_night_lights),
+            "only_moods_by_light": {
+                k: list(v) for k, v in self.devices.only_moods_by_light.items()
+            },
+            "blocked_moods_by_light": {
+                k: list(v) for k, v in self.devices.blocked_moods_by_light.items()
+            },
             "excluded_lights": list(self.devices.excluded_lights),
             "light_classification": dict(self.devices.light_reasons),
             "media_players": list(self.devices.media_players),
@@ -435,6 +441,8 @@ class RoomController:
             door_sensors=_pick_list(CONF_DOOR_SENSORS, discovered.door_sensors),
             excluded_lights=discovered.excluded_lights,
             no_night_lights=discovered.no_night_lights,
+            only_moods_by_light=discovered.only_moods_by_light,
+            blocked_moods_by_light=discovered.blocked_moods_by_light,
             light_reasons=reasons,
         )
 
@@ -1364,38 +1372,53 @@ class RoomController:
     def _resolve_lights_for_profile(
         self, profile: MoodProfile
     ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-        """Return (primary, secondary, accent, off_lights) respecting night-mode guards.
+        """Return (primary, secondary, accent, off_lights) respecting mood & night tags.
 
-        In `night` mood or late-night circadian (`auto_night`):
-        1. Any light tagged `lumina_no_night` / `lumina_day_only` is ALWAYS forced OFF.
-        2. When secondary or accent lights are available for night, primary (overhead)
-           lights are automatically kept OFF so only soft ambient/accent lights turn on.
+        Rules applied in order:
+        1. `lumina_only_<mood>` lights are ONLY allowed ON when one of their moods is active
+           (e.g., under-cabinet light tagged `lumina_only_cook` + `lumina_only_clean`).
+        2. `lumina_no_<mood>` / `lumina_no_night` / Area `lumina_no_night` lights are ALWAYS
+           forced OFF when any of their blocked moods is active.
+        3. In `night` or late-night circadian (`auto_night`), if any secondary or accent
+           light remains available, primary (overhead) lights are automatically kept OFF.
         """
         is_night = self._mood == MOOD_NIGHT or profile.name == "auto_night"
-        if not is_night:
-            return (
-                self.devices.primary_lights,
-                self.devices.secondary_lights,
-                self.devices.accent_lights,
-                (),
-            )
+        active_moods: set[str] = {self._mood}
+        if is_night:
+            active_moods.add(MOOD_NIGHT)
+        elif profile.name == "auto_day":
+            active_moods.add("day")
 
+        only_map = self.devices.only_moods_by_light
+        blocked_map = self.devices.blocked_moods_by_light
         no_night_set = set(self.devices.no_night_lights)
-        primary = tuple(
-            lid for lid in self.devices.primary_lights if lid not in no_night_set
-        )
-        secondary = tuple(
-            lid for lid in self.devices.secondary_lights if lid not in no_night_set
-        )
-        accent = tuple(
-            lid for lid in self.devices.accent_lights if lid not in no_night_set
-        )
-        off_lights: list[str] = [
-            lid for lid in self.devices.all_lights if lid in no_night_set
-        ]
+
+        def _is_allowed(light_id: str) -> bool:
+            only_moods = only_map.get(light_id)
+            if only_moods and not (active_moods & set(only_moods)):
+                return False
+            blocked_moods = blocked_map.get(light_id)
+            if blocked_moods and (active_moods & set(blocked_moods)):
+                return False
+            return not (is_night and light_id in no_night_set)
+
+        off_lights: list[str] = []
+
+        def _filter(lights: tuple[str, ...]) -> tuple[str, ...]:
+            allowed: list[str] = []
+            for lid in lights:
+                if _is_allowed(lid):
+                    allowed.append(lid)
+                else:
+                    off_lights.append(lid)
+            return tuple(allowed)
+
+        primary = _filter(self.devices.primary_lights)
+        secondary = _filter(self.devices.secondary_lights)
+        accent = _filter(self.devices.accent_lights)
 
         # If ambient/accent lights can illuminate the room at night, keep primary OFF
-        if primary and (secondary or accent):
+        if is_night and primary and (secondary or accent):
             off_lights.extend(primary)
             primary = ()
 

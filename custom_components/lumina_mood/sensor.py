@@ -186,6 +186,8 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
         if not dev.all_lights:
             return "None"
 
+        only_map = dev.only_moods_by_light
+        blocked_map = dev.blocked_moods_by_light
         no_night_set = set(dev.no_night_lights)
         items: list[str] = []
         for code, group in (
@@ -199,7 +201,18 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
                 brightness = st.attributes.get("brightness") if st is not None else None
                 if state_str == "on" and isinstance(brightness, (int, float)):
                     state_str = f"on {round(brightness * 100 / 255)}%"
-                tag_suffix = "|day-only" if eid in no_night_set else ""
+                badges: list[str] = []
+                if eid in only_map:
+                    badges.append(f"only:{','.join(only_map[eid])}")
+                if eid in blocked_map:
+                    blocked = blocked_map[eid]
+                    if blocked == ("night",):
+                        badges.append("day-only")
+                    else:
+                        badges.append(f"no:{','.join(blocked)}")
+                elif eid in no_night_set:
+                    badges.append("day-only")
+                tag_suffix = f"|{';'.join(badges)}" if badges else ""
                 items.append(f"{_short_id(eid)} [{code}:{state_str}{tag_suffix}]")
         return _join_truncated(items)
 

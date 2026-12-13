@@ -102,6 +102,7 @@
           "movie": "Movie",
           "dinner": "Dinner",
           "cook": "Cook",
+          "clean": "Clean",
           "party": "Party"
         }
       }

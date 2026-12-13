@@ -17,6 +17,7 @@ set_mood:
             - movie
             - dinner
             - cook
+            - clean
             - party
 
 snooze:

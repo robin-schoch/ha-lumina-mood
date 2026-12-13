@@ -63,6 +63,8 @@ When you pick one or more Areas, Lumina inspects every enabled `light.*` entity 
 | `lumina_primary` *(or `primary`)* | Assigns light to **Primary** (main/ceiling) |
 | `lumina_secondary` *(or `secondary` / `lumina_ambient`)* | Assigns light to **Secondary** (lamp/ambient) |
 | `lumina_accent` *(or `accent`)* | Assigns light to **Accent** (gradient/mood strip) |
+| `lumina_only_<mood>` *(or `only_<mood>`)* | Light is **ONLY ON** during the listed mood(s)—combine multiple! Example: tag a kitchen under-cabinet light `lumina_only_cook` + `lumina_only_clean` so it stays OFF during normal `auto`/`dinner`/`relax` and turns ON only when cooking or cleaning |
+| `lumina_no_<mood>` *(or `no_<mood>`)* | Forces a light **OFF** in a specific mood (e.g. `lumina_no_movie`, `lumina_no_dinner`, `lumina_no_night`) |
 | `lumina_no_night` *(or `lumina_day_only` / `no_night` / `day_only`)* | **Guaranteed OFF** during `night` mood and late-night `auto` (23:00–05:30). Works on individual lights, devices, **or an entire HA Area** (e.g. tag `Bedroom` so no bedroom lights turn on at night!) |
 | `lumina_allow_night` *(or `allow_night`)* | Opt-in escape hatch for a single gentle nightlight inside an Area tagged `lumina_no_night` |
 | `lumina_ignore` *(or `lumina_exclude` / `lumina_skip`)* | Excludes any **light or sensor** (e.g. a balcony door) from Lumina Mood |
