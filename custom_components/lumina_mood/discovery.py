@@ -294,12 +294,23 @@ def discover_areas_devices(
     entity_reg = er.async_get(hass)
     device_reg = dr.async_get(hass)
 
-    device_by_id = dict(device_reg.devices)
-    device_ids_in_areas = {
-        device.id
-        for device in device_by_id.values()
-        if device.area_id in target_areas
-    }
+    # Use official HA 2026+ helpers (avoid deprecated mapping access on device_reg.devices)
+    device_ids_in_areas: set[str] = set()
+    if hasattr(dr, "async_entries_for_area"):
+        for aid in target_areas:
+            for dev in dr.async_entries_for_area(device_reg, aid):
+                device_ids_in_areas.add(dev.id)
+    else:
+        for dev in device_reg.devices.values():
+            if dev.area_id in target_areas:
+                device_ids_in_areas.add(dev.id)
+
+    def _get_device(device_id: str | None) -> Any | None:
+        if not device_id:
+            return None
+        if hasattr(device_reg, "async_get"):
+            return device_reg.async_get(device_id)
+        return device_reg.devices.get(device_id)
 
     occupancy: list[str] = []
     doors: list[str] = []
@@ -329,7 +340,7 @@ def discover_areas_devices(
         if not in_area:
             continue
 
-        dev_entry = device_by_id.get(entry.device_id) if entry.device_id else None
+        dev_entry = _get_device(entry.device_id)
         tags = resolve_entity_tags(hass, entry, dev_entry)
 
         # Any light or sensor tagged lumina_ignore / lumina_exclude is skipped!

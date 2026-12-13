@@ -19,8 +19,10 @@ Home Assistant Custom Component (`custom_components/lumina_mood/`) providing zer
 
 ```bash
 python3 -m unittest discover -s tests -v
+./scripts/integration-test.sh          # Boots real pristine HA Core (cached in ~/.cache/ha-lumina-mood)
+./scripts/integration-test.sh --no-update  # Fast ~1s re-run without git fetch
 python3 -m py_compile custom_components/lumina_mood/*.py
-ruff check custom_components/lumina_mood tests
+ruff check custom_components/lumina_mood tests scripts
 python3 -m json.tool hacs.json >/dev/null
 python3 -m json.tool custom_components/lumina_mood/manifest.json >/dev/null
 python3 -m json.tool custom_components/lumina_mood/strings.json >/dev/null

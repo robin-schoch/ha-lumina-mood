@@ -32,6 +32,29 @@ jobs:
           python3 -m json.tool custom_components/lumina_mood/translations/en.json >/dev/null
           python3 -m json.tool custom_components/lumina_mood/icons.json >/dev/null
 
+  ha-core-integration:
+    name: Live Home Assistant Core Startup Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Cache Home Assistant Core checkout & venv
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ha-lumina-mood
+          key: ha-core-v1-${{ runner.os }}-py314-${{ github.ref_name }}
+          restore-keys: |
+            ha-core-v1-${{ runner.os }}-py314-
+
+      - name: Run live HA Core startup integration test
+        run: ./scripts/integration-test.sh
+
   hassfest:
     name: Hassfest
     runs-on: ubuntu-latest

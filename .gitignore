@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+.ha-test-cache/
 .env
 .env.local
