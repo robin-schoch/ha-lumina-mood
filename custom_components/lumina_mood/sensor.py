@@ -363,6 +363,7 @@ class ActiveSensorsSensor(LuminaEntity, SensorEntity):
             "summary": summary_lines,
             "area_ids": list(self._controller.area_ids),
             "occupancy_sensors": list(dev.occupancy_sensors),
+            "suppressed_global_sensors": list(dev.suppressed_occupancy_sensors),
             "door_sensors": list(dev.door_sensors),
             "illuminance_sensors": list(dev.illuminance_sensors),
             "media_players": list(dev.media_players),
@@ -400,7 +401,10 @@ class OccupancySensorsSensor(LuminaEntity, SensorEntity):
                     "state": st.state if (st := hass.states.get(eid)) is not None else "missing",
                 }
                 for eid in self._controller.devices.occupancy_sensors
-            ]
+            ],
+            "suppressed_global_sensors": list(
+                self._controller.devices.suppressed_occupancy_sensors
+            ),
         }
 
 

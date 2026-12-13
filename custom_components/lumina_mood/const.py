@@ -33,6 +33,10 @@ LABEL_ALLOW_NIGHT_ALIASES: frozenset[str] = frozenset(
 )
 LABEL_ONLY_MOOD_PREFIXES: tuple[str, ...] = ("lumina_only_", "only_")
 LABEL_NO_MOOD_PREFIXES: tuple[str, ...] = ("lumina_no_", "no_")
+LABEL_ROOM_PREFIXES: tuple[str, ...] = ("lumina_room_", "lumina_area_")
+LABEL_INCLUDE_ALIASES: frozenset[str] = frozenset(
+    {"lumina_include", "lumina_occupancy"}
+)
 LABEL_EXCLUDE_ALIASES: frozenset[str] = frozenset(
     {"lumina_exclude", "lumina_ignore", "lumina_skip"}
 )

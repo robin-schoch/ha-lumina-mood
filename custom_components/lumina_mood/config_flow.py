@@ -137,14 +137,14 @@ class LuminaMoodOptionsFlow(OptionsFlow):
                 ):
                     submitted = cleaned.get(key)
                     if submitted is not None and set(submitted) == set(auto_vals):
-                        cleaned[key] = []
+                        cleaned.pop(key, None)
                 if cleaned.get(CONF_WEATHER_ENTITY) == fresh.weather_entity:
-                    cleaned[CONF_WEATHER_ENTITY] = None
+                    cleaned.pop(CONF_WEATHER_ENTITY, None)
             return self.async_create_entry(title="", data=cleaned)
 
         def _default_list(key: str, fallback: tuple[str, ...]) -> list[str]:
             val = current.get(key)
-            if val is not None:
+            if val:
                 return list(val)
             return list(fallback)
 

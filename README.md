@@ -163,8 +163,12 @@ stateDiagram-v2
 ### 1. Truly Zero-Click Setup
 - **1-Step Room or Open-Plan Zone Setup**: Pick one or more Home Assistant Areas (e.g., `Kitchen` + `Dining Room` in one controller) → click **Submit**. Done.
 - **Auto-Discovery Across Areas**: Automatically finds and merges occupancy/motion/presence sensors (logical OR across all selected areas, including mmWave sensors), illuminance sensors (median reading), lights, Hue/Zigbee gradient `select.*_gradient_scene` strips, and TVs.
+- **Multi-Zone mmWave Ready (Aqara FP2, Everything Presence, ESPHome LD2450)**:
+  - **Zero-click zone matching**: Name your zones after your Home Assistant Areas (e.g., `Küche`, `Esszimmer`, `Wohnzimmer`) and Lumina automatically routes each zone to its matching room—even when the physical sensor lives in one Area!
+  - **Or use HA Entity Areas / Labels**: Set each zone's own Entity Area in HA (**Entity Settings → turn off "Use device area" → pick Area**), or tag zones with `lumina_room_<area>` (combinable if one zone or lux sensor feeds multiple rooms!).
+  - **Zero cross-room bleed**: Lumina automatically suppresses whole-radar aggregate sensors (`complete`, `presence`, `occupancy`, `presence_sensor_1`, `moving_target`, `still_target`) whenever a device's zones span multiple rooms—and automatically shares the mmWave device's lux sensor as a fallback for monitored rooms that don't have their own!
 - **Automatic Light Roles**: Classifies lights into **Primary** (ceiling/main), **Secondary** (lamps/ambient), and **Accent** (gradient/LED strips) automatically—with optional Options Flow overrides whenever you want custom grouping.
-- **Dynamic Sync**: Add a new bulb or sensor to an Area in Home Assistant and Lumina picks it up automatically.
+- **Dynamic Sync**: Add a new bulb, sensor, or HA Label and Lumina picks it up automatically within seconds.
 - **Active Out of the Box**: Automation, Daylight Control, Daylight Harvesting, and Circadian `Auto` mood are enabled immediately on setup.
 
 ### 2. Weather-Immune Daylight Engine (Zero Cloud Flickering)
@@ -178,7 +182,7 @@ Traditional lux + weather automations turn lights on and off whenever clouds pas
 
 ### 3. Circadian Auto-Mood & Curated Moods
 - **`auto` (Default)**: Continuous circadian curve from crisp daylight (`4000K`) through golden hour (`2700K`) to warm evening (`2350K`) and gentle midnight nightlight (`2100K`, low glare).
-- **Explicit Moods**: `day`, `focus`, `relax`, `night`, `movie`, `dinner`, `cook`, `party`—each with distinct color temperature, brightness balance across roles, and curated gradient palettes.
+- **Explicit Moods**: `day`, `focus`, `relax`, `night`, `movie`, `dinner`, `cook`, `clean`, `party`—each with distinct color temperature, brightness balance across roles, and curated gradient palettes.
 - **Capability-Aware**: Automatically uses `color_temp_kelvin` for tunable white bulbs, `rgb_color` for RGB-only bulbs, brightness-only for dimmers, plain on/off for relays, and safe gradient scene selection for Hue/Zigbee gradient strips.
 - **Auto Movie Mode**: Automatically dims to `movie` mood when a TV in the Area plays video after dusk, and restores your previous mood when paused/stopped.
 

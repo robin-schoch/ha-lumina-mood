@@ -1208,6 +1208,335 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
 
         await ctrl.async_stop()
 
+    async def test_multi_zone_mmwave_entity_area_suppresses_global_sensor(self) -> None:
+        """Splitting mmWave zones across Areas automatically drops the global radar sensor."""
+        hass = FakeHass()
+        hass.area_registry.areas["living_room"] = FakeAreaEntry("living_room", "Living Room")
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Kitchen")
+        hass.area_registry.areas["hallway"] = FakeAreaEntry("hallway", "Hallway")
+        hass.device_registry.devices["dev_mmwave"] = FakeDeviceEntry(
+            "dev_mmwave", "living_room"
+        )
+        hass.entity_registry.entities = {
+            # Whole-radar global + raw target entities (all inheriting living_room)
+            "binary_sensor.mmwave_occupancy": FakeEntityEntry(
+                "binary_sensor.mmwave_occupancy",
+                "binary_sensor",
+                device_id="dev_mmwave",
+                device_class="occupancy",
+                original_name="Occupancy",
+            ),
+            "binary_sensor.mmwave_moving_target": FakeEntityEntry(
+                "binary_sensor.mmwave_moving_target",
+                "binary_sensor",
+                device_id="dev_mmwave",
+                device_class="motion",
+                original_name="Moving Target",
+            ),
+            "binary_sensor.mmwave_still_target": FakeEntityEntry(
+                "binary_sensor.mmwave_still_target",
+                "binary_sensor",
+                device_id="dev_mmwave",
+                device_class="occupancy",
+                original_name="Still Target",
+            ),
+            # Zone 1 left inheriting living_room; Zones 2 & 3 moved to Kitchen & Hallway
+            "binary_sensor.mmwave_zone_1_occupancy": FakeEntityEntry(
+                "binary_sensor.mmwave_zone_1_occupancy",
+                "binary_sensor",
+                device_id="dev_mmwave",
+                device_class="occupancy",
+                original_name="Zone 1 Occupancy",
+            ),
+            "binary_sensor.mmwave_zone_2_occupancy": FakeEntityEntry(
+                "binary_sensor.mmwave_zone_2_occupancy",
+                "binary_sensor",
+                area_id="kitchen",
+                device_id="dev_mmwave",
+                device_class="occupancy",
+                original_name="Zone 2 Occupancy",
+            ),
+            "binary_sensor.mmwave_zone_3_occupancy": FakeEntityEntry(
+                "binary_sensor.mmwave_zone_3_occupancy",
+                "binary_sensor",
+                area_id="hallway",
+                device_id="dev_mmwave",
+                device_class="occupancy",
+                original_name="Zone 3 Occupancy",
+            ),
+            "light.living_ceiling": FakeEntityEntry(
+                "light.living_ceiling", "light", area_id="living_room", original_name="Living"
+            ),
+            "light.kitchen_ceiling": FakeEntityEntry(
+                "light.kitchen_ceiling", "light", area_id="kitchen", original_name="Kitchen"
+            ),
+        }
+
+        living = discover_areas_devices(hass, ["living_room"])
+        kitchen = discover_areas_devices(hass, ["kitchen"])
+        hallway = discover_areas_devices(hass, ["hallway"])
+
+        self.assertEqual(
+            living.occupancy_sensors, ("binary_sensor.mmwave_zone_1_occupancy",)
+        )
+        self.assertIn(
+            "binary_sensor.mmwave_occupancy", living.suppressed_occupancy_sensors
+        )
+        self.assertIn(
+            "binary_sensor.mmwave_moving_target", living.suppressed_occupancy_sensors
+        )
+        self.assertEqual(
+            kitchen.occupancy_sensors, ("binary_sensor.mmwave_zone_2_occupancy",)
+        )
+        self.assertEqual(
+            hallway.occupancy_sensors, ("binary_sensor.mmwave_zone_3_occupancy",)
+        )
+
+        # Verify end-to-end: walking into Kitchen fires global occupancy + Zone 2,
+        # turning ON Kitchen lights while Living Room stays completely OFF!
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        for eid in (
+            "binary_sensor.mmwave_occupancy",
+            "binary_sensor.mmwave_zone_1_occupancy",
+            "binary_sensor.mmwave_zone_2_occupancy",
+            "binary_sensor.mmwave_zone_3_occupancy",
+        ):
+            hass.states.set(eid, "off", fire=False)
+        for lid in ("light.living_ceiling", "light.kitchen_ceiling"):
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        arb = LightArbitrator()
+        ctrl_living = RoomController(
+            hass,
+            FakeConfigEntry("e_living", "Living Room", {CONF_AREA_IDS: ["living_room"]}),
+            arb,
+        )
+        ctrl_kitchen = RoomController(
+            hass,
+            FakeConfigEntry("e_kitchen", "Kitchen", {CONF_AREA_IDS: ["kitchen"]}),
+            arb,
+        )
+        await ctrl_living.async_start()
+        await ctrl_kitchen.async_start()
+
+        # Global sensor + Zone 2 turn ON (person enters Kitchen)
+        hass.states.set("binary_sensor.mmwave_occupancy", "on")
+        hass.states.set("binary_sensor.mmwave_zone_2_occupancy", "on")
+        await hass.flush_tasks()
+
+        self.assertEqual(hass.states.get("light.kitchen_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "off")
+
+        await ctrl_living.async_stop()
+        await ctrl_kitchen.async_stop()
+
+    async def test_multi_zone_mmwave_room_labels_and_shared_zone_and_lux(self) -> None:
+        """`lumina_room_<area>` routes FP2 zones (including 1-to-many) & shares lux."""
+        hass = FakeHass()
+        hass.area_registry.areas["living_room"] = FakeAreaEntry("living_room", "Wohnzimmer")
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Küche")
+        hass.area_registry.areas["hallway"] = FakeAreaEntry("hallway", "Flur")
+        hass.label_registry.labels = {
+            "lbl_w": FakeLabelEntry("lbl_w", "lumina_room_wohnzimmer"),
+            "lbl_k": FakeLabelEntry("lbl_k", "lumina_room_kueche"),
+            "lbl_f": FakeLabelEntry("lbl_f", "lumina_room_flur"),
+        }
+        hass.device_registry.devices["dev_fp2"] = FakeDeviceEntry("dev_fp2", "living_room")
+        hass.entity_registry.entities = {
+            # Aqara FP2 sensor 1 = whole room global sensor (inherited, unlabeled)
+            "binary_sensor.fp2_presence_sensor_1": FakeEntityEntry(
+                "binary_sensor.fp2_presence_sensor_1",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                original_name="Presence Sensor 1",
+            ),
+            # Zone 2 routed to Küche (using German umlaut folding kueche -> Küche)
+            "binary_sensor.fp2_presence_sensor_2": FakeEntityEntry(
+                "binary_sensor.fp2_presence_sensor_2",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                labels={"lbl_k"},
+            ),
+            # Zone 3 shared across BOTH Küche and Flur!
+            "binary_sensor.fp2_presence_sensor_3": FakeEntityEntry(
+                "binary_sensor.fp2_presence_sensor_3",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                labels={"lbl_k", "lbl_f"},
+            ),
+            # Zone 4 explicitly routed to Wohnzimmer
+            "binary_sensor.fp2_presence_sensor_4": FakeEntityEntry(
+                "binary_sensor.fp2_presence_sensor_4",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                labels={"lbl_w"},
+            ),
+            # Single illuminance sensor on FP2 shared with Küche (additive: stays in Wohnzimmer too!)
+            "sensor.fp2_illuminance": FakeEntityEntry(
+                "sensor.fp2_illuminance",
+                "sensor",
+                device_id="dev_fp2",
+                device_class="illuminance",
+                labels={"lbl_k"},
+            ),
+        }
+
+        living = discover_areas_devices(hass, ["living_room"])
+        kitchen = discover_areas_devices(hass, ["kitchen"])
+        hallway = discover_areas_devices(hass, ["hallway"])
+
+        self.assertEqual(
+            living.occupancy_sensors, ("binary_sensor.fp2_presence_sensor_4",)
+        )
+        self.assertIn(
+            "binary_sensor.fp2_presence_sensor_1", living.suppressed_occupancy_sensors
+        )
+        self.assertEqual(living.illuminance_sensors, ("sensor.fp2_illuminance",))
+
+        self.assertEqual(
+            kitchen.occupancy_sensors,
+            (
+                "binary_sensor.fp2_presence_sensor_2",
+                "binary_sensor.fp2_presence_sensor_3",
+            ),
+        )
+        self.assertEqual(kitchen.illuminance_sensors, ("sensor.fp2_illuminance",))
+
+        self.assertEqual(
+            hallway.occupancy_sensors, ("binary_sensor.fp2_presence_sensor_3",)
+        )
+
+    async def test_mmwave_ignore_zone_suppresses_global_and_raw_targets(self) -> None:
+        """Tagging one zone `lumina_ignore` also suppresses the whole-radar global sensor."""
+        hass = FakeHass()
+        hass.area_registry.areas["ankleide"] = FakeAreaEntry("ankleide", "Ankleide")
+        hass.label_registry.labels = {
+            "lbl_ign": FakeLabelEntry("lbl_ign", "Lumina Ignore"),
+        }
+        hass.device_registry.devices["dev_radar"] = FakeDeviceEntry(
+            "dev_radar", "ankleide"
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.radar_occupancy": FakeEntityEntry(
+                "binary_sensor.radar_occupancy",
+                "binary_sensor",
+                device_id="dev_radar",
+                device_class="occupancy",
+            ),
+            "binary_sensor.radar_moving_target": FakeEntityEntry(
+                "binary_sensor.radar_moving_target",
+                "binary_sensor",
+                device_id="dev_radar",
+                device_class="motion",
+            ),
+            "binary_sensor.radar_zone_1": FakeEntityEntry(
+                "binary_sensor.radar_zone_1",
+                "binary_sensor",
+                device_id="dev_radar",
+                device_class="occupancy",
+            ),
+            "binary_sensor.radar_zone_2": FakeEntityEntry(
+                "binary_sensor.radar_zone_2",
+                "binary_sensor",
+                device_id="dev_radar",
+                device_class="occupancy",
+                labels={"lbl_ign"},
+            ),
+        }
+
+        ankleide = discover_areas_devices(hass, ["ankleide"])
+        self.assertEqual(ankleide.occupancy_sensors, ("binary_sensor.radar_zone_1",))
+        self.assertIn(
+            "binary_sensor.radar_occupancy", ankleide.suppressed_occupancy_sensors
+        )
+
+    async def test_aqara_fp2_zero_click_named_zones_across_rooms(self) -> None:
+        """FP2 zones named after HA Areas (`Küche`, `Esszimmer`, `Wohnzimmer`) auto-route!"""
+        hass = FakeHass()
+        hass.area_registry.areas["kuche"] = FakeAreaEntry("kuche", "Küche")
+        hass.area_registry.areas["esszimmer"] = FakeAreaEntry("esszimmer", "Esszimmer")
+        hass.area_registry.areas["wohnzimmer"] = FakeAreaEntry("wohnzimmer", "Wohnzimmer")
+        hass.device_registry.devices["dev_fp2"] = FakeDeviceEntry("dev_fp2", "kuche")
+        hass.entity_registry.entities = {
+            "binary_sensor.fp2_presence_1": FakeEntityEntry(
+                "binary_sensor.fp2_presence_1",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                name="complete",
+                original_name="Presence Sensor 1",
+            ),
+            "binary_sensor.fp2_presence_2": FakeEntityEntry(
+                "binary_sensor.fp2_presence_2",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                name="Esszimmer",
+                original_name="Presence Sensor 2",
+            ),
+            "binary_sensor.fp2_presence_3": FakeEntityEntry(
+                "binary_sensor.fp2_presence_3",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                name="Küche",
+                original_name="Presence Sensor 3",
+            ),
+            "binary_sensor.fp2_presence_4": FakeEntityEntry(
+                "binary_sensor.fp2_presence_4",
+                "binary_sensor",
+                device_id="dev_fp2",
+                device_class="occupancy",
+                name="Wohnzimmer",
+                original_name="Presence Sensor 4",
+            ),
+            "sensor.fp2_light_sensor": FakeEntityEntry(
+                "sensor.fp2_light_sensor",
+                "sensor",
+                device_id="dev_fp2",
+                device_class="illuminance",
+                original_name="Light Sensor",
+            ),
+            # Wohnzimmer has its own local lux sensor; Esszimmer does not
+            "sensor.wohnzimmer_lux": FakeEntityEntry(
+                "sensor.wohnzimmer_lux",
+                "sensor",
+                area_id="wohnzimmer",
+                device_class="illuminance",
+            ),
+        }
+
+        kuche = discover_areas_devices(hass, ["kuche"])
+        esszimmer = discover_areas_devices(hass, ["esszimmer"])
+        wohnzimmer = discover_areas_devices(hass, ["wohnzimmer"])
+        open_plan = discover_areas_devices(hass, ["kuche", "esszimmer"])
+
+        # Küche gets ONLY Küche zone (complete suppressed, Esszimmer & Wohnzimmer excluded)
+        self.assertEqual(kuche.occupancy_sensors, ("binary_sensor.fp2_presence_3",))
+        self.assertIn("binary_sensor.fp2_presence_1", kuche.suppressed_occupancy_sensors)
+        self.assertEqual(kuche.illuminance_sensors, ("sensor.fp2_light_sensor",))
+
+        # Esszimmer gets ONLY Esszimmer zone + automatically borrows FP2 lux sensor!
+        self.assertEqual(esszimmer.occupancy_sensors, ("binary_sensor.fp2_presence_2",))
+        self.assertEqual(esszimmer.illuminance_sensors, ("sensor.fp2_light_sensor",))
+
+        # Wohnzimmer gets ONLY Wohnzimmer zone + keeps its own local lux sensor!
+        self.assertEqual(wohnzimmer.occupancy_sensors, ("binary_sensor.fp2_presence_4",))
+        self.assertEqual(wohnzimmer.illuminance_sensors, ("sensor.wohnzimmer_lux",))
+
+        # Open-plan Küche & Esszimmer gets BOTH Küche + Esszimmer, ignores complete & Wohnzimmer!
+        self.assertEqual(
+            open_plan.occupancy_sensors,
+            ("binary_sensor.fp2_presence_2", "binary_sensor.fp2_presence_3"),
+        )
+        self.assertIn(
+            "binary_sensor.fp2_presence_1", open_plan.suppressed_occupancy_sensors
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -314,6 +314,9 @@ class RoomController:
             "door_entry_enabled": self._door_entry_enabled,
             "area_ids": list(self.area_ids),
             "occupancy_sensors": list(self.devices.occupancy_sensors),
+            "suppressed_occupancy_sensors": list(
+                self.devices.suppressed_occupancy_sensors
+            ),
             "door_sensors": list(self.devices.door_sensors),
             "illuminance_sensors": list(self.devices.illuminance_sensors),
             "primary_lights": list(self.devices.primary_lights),
@@ -443,6 +446,7 @@ class RoomController:
             no_night_lights=discovered.no_night_lights,
             only_moods_by_light=discovered.only_moods_by_light,
             blocked_moods_by_light=discovered.blocked_moods_by_light,
+            suppressed_occupancy_sensors=discovered.suppressed_occupancy_sensors,
             light_reasons=reasons,
         )
 
