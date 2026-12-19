@@ -244,6 +244,7 @@ async def run_integration_test(config_dir: Path) -> None:
         label_reg = lr.async_get(hass)
         lbl_accent = label_reg.async_create("Lumina Accent")
         lbl_ignore = label_reg.async_create("Lumina Ignore")
+        lbl_no_tv = label_reg.async_create("Lumina No TV")
 
         ent_reg = er.async_get(hass)
         assignments: dict[str, tuple[str, set[str]]] = {
@@ -251,7 +252,7 @@ async def run_integration_test(config_dir: Path) -> None:
             "binary_sensor.kitchen_door": (kitchen.id, set()),
             "binary_sensor.kitchen_balcony_door": (kitchen.id, {lbl_ignore.label_id}),
             "sensor.kitchen_illuminance": (kitchen.id, set()),
-            "light.kitchen_ceiling": (kitchen.id, set()),
+            "light.kitchen_ceiling": (kitchen.id, {lbl_no_tv.label_id}),
             "light.dining_table_lamp": (dining.id, set()),
             "light.dining_wall_bar": (dining.id, {lbl_accent.label_id}),
             "light.kitchen_printer_led": (kitchen.id, {lbl_ignore.label_id}),
@@ -347,6 +348,11 @@ async def run_integration_test(config_dir: Path) -> None:
         assert ml_attrs["primary_lights"] == ["light.kitchen_ceiling"], ml_attrs
         assert ml_attrs["secondary_lights"] == ["light.dining_table_lamp"], ml_attrs
         assert ml_attrs["accent_lights"] == ["light.dining_wall_bar"], ml_attrs
+        assert ml_attrs["tv_off_lights"] == ["light.kitchen_ceiling"], ml_attrs
+        assert lighting_state.attributes["tv_off_lights"] == ["light.kitchen_ceiling"], (
+            lighting_state.attributes
+        )
+        assert lighting_state.attributes["tv_on"] is False, lighting_state.attributes
         assert "light.kitchen_printer_led" in ml_attrs["excluded_lights"], ml_attrs
         assert "label:" in ml_attrs["classification"]["light.dining_wall_bar"], ml_attrs
         assert len(ml_attrs["lights"]) == 3, ml_attrs
@@ -407,6 +413,7 @@ async def run_integration_test(config_dir: Path) -> None:
             "mood",
             "room_lights",
             "automation",
+            "night_lock",
             "managed_lights",
             "active_sensors",
             "occupancy_hold",
@@ -532,6 +539,54 @@ async def run_integration_test(config_dir: Path) -> None:
         )
         await hass.async_block_till_done()
         assert hass.states.get("sensor.lumina_home_home_status").state == "normal"
+
+        # Verify Night Lock protects room from whole-home Night Mode exit
+        await hass.services.async_call(
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.kitchen_dining_room_lumina_night_lock"},
+            blocking=True,
+        )
+        await hass.services.async_call(
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.lumina_home_night_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("select.kitchen_dining_room_lumina_mood").state == "night"
+
+        await hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.lumina_home_night_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        # Room stays in `night` because Night Lock is enabled!
+        assert hass.states.get("select.kitchen_dining_room_lumina_mood").state == "night"
+
+        # Direct room select wakes it back to `auto`
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {
+                "entity_id": "select.kitchen_dining_room_lumina_mood",
+                "option": "auto",
+            },
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("select.kitchen_dining_room_lumina_mood").state == "auto"
+
+        # Turn Night Lock back OFF before Phase 2 cold restart
+        await hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.kitchen_dining_room_lumina_night_lock"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
 
         # 7. Clean unload & shutdown
         print("  [7/7] Unloading config entries and shutting down Home Assistant Core...")

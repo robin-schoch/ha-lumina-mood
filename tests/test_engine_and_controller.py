@@ -213,6 +213,7 @@ from custom_components.lumina_mood.const import (
     CONF_ENTRY_TYPE,
     CONF_EXTRA_EMERGENCY_LIGHTS,
     CONF_NAME,
+    CONF_TV_OFF_LIGHTS,
     ENTRY_TYPE_HUB,
     HUB_STATUS_EMERGENCY,
     HUB_STATUS_NIGHT,
@@ -232,6 +233,7 @@ from custom_components.lumina_mood.const import (
     STATE_OFF,
     STATE_ON,
     STATE_SNOOZED,
+    STATE_SUPPRESSED_DAYLIGHT,
 )
 from custom_components.lumina_mood.controller import RoomController
 from custom_components.lumina_mood.discovery import (
@@ -1718,6 +1720,649 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         await ctrl_kitchen.async_stop()
         await ctrl_living.async_stop()
         await ctrl_bed.async_stop()
+
+    async def test_tv_off_lights_label_and_option_suppress_glare_while_tv_on(self) -> None:
+        """`lumina_no_tv` & `CONF_TV_OFF_LIGHTS` keep glare lights OFF whenever TV is on."""
+        hass = FakeHass()
+        hass.area_registry.areas["living"] = FakeAreaEntry("living", "Living Room")
+        hass.label_registry.labels["lumina_no_tv"] = FakeLabelEntry(
+            "lumina_no_tv", "Lumina No TV"
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.living_occ": FakeEntityEntry(
+                "binary_sensor.living_occ",
+                "binary_sensor",
+                area_id="living",
+                device_class="occupancy",
+            ),
+            "light.living_ceiling": FakeEntityEntry(
+                "light.living_ceiling",
+                "light",
+                area_id="living",
+                original_name="Ceiling",
+                labels={"lumina_no_tv"},
+            ),
+            "light.living_table_lamp": FakeEntityEntry(
+                "light.living_table_lamp",
+                "light",
+                area_id="living",
+                original_name="Table Lamp",
+            ),
+            "light.living_sofa_strip": FakeEntityEntry(
+                "light.living_sofa_strip",
+                "light",
+                area_id="living",
+                original_name="Sofa Strip",
+            ),
+            "media_player.living_tv": FakeEntityEntry(
+                "media_player.living_tv",
+                "media_player",
+                area_id="living",
+                original_name="Living TV",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -10.0}, fire=False)
+        hass.states.set("binary_sensor.living_occ", "on", fire=False)
+        for lid in (
+            "light.living_ceiling",
+            "light.living_table_lamp",
+            "light.living_sofa_strip",
+        ):
+            hass.states.set(
+                lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False
+            )
+        hass.states.set("media_player.living_tv", "off", fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_living_tv",
+            title="Living Room",
+            data={CONF_AREA_ID: "living", CONF_NAME: "Living Room"},
+            options={CONF_TV_OFF_LIGHTS: ["light.living_table_lamp"]},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+        # Disable Auto Movie to prove TV glare suppression works independently
+        await ctrl.async_set_auto_movie_enabled(False)
+        await ctrl.async_set_mood(MOOD_RELAX)
+        await ctrl.async_manual_turn_on()
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.living_table_lamp").state, "on")
+        self.assertEqual(hass.states.get("light.living_sofa_strip").state, "on")
+
+        # Turn TV on -> labeled + configured lights turn OFF immediately, no manual override
+        hass.states.set("media_player.living_tv", "on")
+        await hass.flush_tasks()
+        self.assertTrue(ctrl.is_tv_on)
+        self.assertFalse(ctrl.is_manual_override)
+        self.assertEqual(ctrl.mood, MOOD_RELAX)
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.living_table_lamp").state, "off")
+        self.assertEqual(hass.states.get("light.living_sofa_strip").state, "on")
+
+        # Remains OFF across paused & idle states
+        for tv_state in ("paused", "idle"):
+            hass.states.set("media_player.living_tv", tv_state)
+            await hass.flush_tasks()
+            self.assertTrue(ctrl.is_tv_on)
+            self.assertEqual(hass.states.get("light.living_ceiling").state, "off")
+            self.assertEqual(hass.states.get("light.living_table_lamp").state, "off")
+            self.assertEqual(hass.states.get("light.living_sofa_strip").state, "on")
+
+        # Emergency Mode overrides TV suppression; clearing Emergency restores it
+        await ctrl.async_set_emergency(True)
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.living_table_lamp").state, "on")
+        await ctrl.async_set_emergency(False)
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.living_table_lamp").state, "off")
+        self.assertEqual(hass.states.get("light.living_sofa_strip").state, "on")
+
+        # TV turns off -> glare lights smoothly return ON
+        hass.states.set("media_player.living_tv", "off")
+        await hass.flush_tasks()
+        self.assertFalse(ctrl.is_tv_on)
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.living_table_lamp").state, "on")
+
+        # Entering room while TV is already on keeps glare lights OFF from the start
+        hass.states.set("binary_sensor.living_occ", "off")
+        await hass.flush_tasks()
+        await ctrl.async_manual_turn_off()
+        hass.states.set("media_player.living_tv", "on")
+        await hass.flush_tasks()
+        hass.states.set("binary_sensor.living_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.living_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.living_table_lamp").state, "off")
+        self.assertEqual(hass.states.get("light.living_sofa_strip").state, "on")
+
+        await ctrl.async_stop()
+
+    async def test_auto_movie_handles_init7_tv_app_and_tv_on_state(self) -> None:
+        """Auto Movie stays active on Init7 (`TV7`) idle app & TV `on`, restores on Spotify/Home."""
+        hass = FakeHass()
+        hass.area_registry.areas["tv_room"] = FakeAreaEntry("tv_room", "TV Room")
+        hass.entity_registry.entities = {
+            "binary_sensor.tv_room_occ": FakeEntityEntry(
+                "binary_sensor.tv_room_occ",
+                "binary_sensor",
+                area_id="tv_room",
+                device_class="occupancy",
+            ),
+            "light.tv_room_ceiling": FakeEntityEntry(
+                "light.tv_room_ceiling",
+                "light",
+                area_id="tv_room",
+                original_name="Ceiling",
+            ),
+            "light.tv_room_lamp": FakeEntityEntry(
+                "light.tv_room_lamp",
+                "light",
+                area_id="tv_room",
+                original_name="Floor Lamp",
+            ),
+            "media_player.apple_tv": FakeEntityEntry(
+                "media_player.apple_tv",
+                "media_player",
+                area_id="tv_room",
+                original_name="Apple TV",
+            ),
+            "media_player.smart_tv": FakeEntityEntry(
+                "media_player.smart_tv",
+                "media_player",
+                area_id="tv_room",
+                original_name="Samsung TV",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -10.0}, fire=False)
+        hass.states.set("binary_sensor.tv_room_occ", "on", fire=False)
+        hass.states.set(
+            "light.tv_room_ceiling",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+        hass.states.set(
+            "light.tv_room_lamp",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+        hass.states.set("media_player.apple_tv", "idle", fire=False)
+        hass.states.set("media_player.smart_tv", "off", {"device_class": "tv"}, fire=False)
+
+        entry = FakeConfigEntry(
+            entry_id="entry_tv_room",
+            title="TV Room",
+            data={CONF_AREA_ID: "tv_room", CONF_NAME: "TV Room"},
+        )
+        ctrl = RoomController(hass, entry, LightArbitrator())
+        await ctrl.async_start()
+        await ctrl.async_manual_turn_on()
+        self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        # YouTube playing enters movie mood
+        hass.states.set(
+            "media_player.apple_tv",
+            "playing",
+            {"media_content_type": "video", "app_name": "YouTube"},
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_MOVIE)
+
+        # Switching to Init7 (`TV7` reporting `idle` with app_name/app_id) keeps movie mood!
+        hass.states.set(
+            "media_player.apple_tv",
+            "idle",
+            {"app_name": "TV7", "app_id": "ch.init7.tv7"},
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_MOVIE)
+        self.assertEqual(hass.states.get("light.tv_room_ceiling").state, "off")
+
+        # Switching to Spotify restores previous mood
+        hass.states.set(
+            "media_player.apple_tv",
+            "playing",
+            {"app_name": "Spotify", "app_id": "com.spotify.client"},
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        # Smart TV reporting plain `on` after dusk activates movie mood
+        hass.states.set("media_player.apple_tv", "idle", {})
+        hass.states.set("media_player.smart_tv", "on", {"device_class": "tv"})
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_MOVIE)
+
+        # Smart TV turns off + Apple TV idle on Home Screen -> restores `auto`
+        hass.states.set("media_player.smart_tv", "off", {"device_class": "tv"})
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_AUTO)
+
+        await ctrl.async_stop()
+
+    def test_tv_discovery_german_keywords_and_lumina_tv_label(self) -> None:
+        """German TV keywords and `lumina_tv` labels discover cleanly without occ bleed."""
+        hass = FakeHass()
+        hass.area_registry.areas["wohnzimmer"] = FakeAreaEntry(
+            "wohnzimmer", "Wohnzimmer"
+        )
+        hass.label_registry.labels["lumina_tv"] = FakeLabelEntry(
+            "lumina_tv", "Lumina TV"
+        )
+        hass.entity_registry.entities = {
+            "media_player.wohnzimmer_fernseher": FakeEntityEntry(
+                "media_player.wohnzimmer_fernseher",
+                "media_player",
+                area_id="wohnzimmer",
+                original_name="Wohnzimmer Fernseher",
+            ),
+            "remote.wohnzimmer_tv": FakeEntityEntry(
+                "remote.wohnzimmer_tv",
+                "remote",
+                area_id="wohnzimmer",
+                original_name="Apple TV Remote",
+                labels={"lumina_tv"},
+            ),
+            "binary_sensor.tv_power": FakeEntityEntry(
+                "binary_sensor.tv_power",
+                "binary_sensor",
+                area_id="wohnzimmer",
+                device_class="occupancy",
+                original_name="TV Power",
+                labels={"lumina_tv"},
+            ),
+            "binary_sensor.wz_occ": FakeEntityEntry(
+                "binary_sensor.wz_occ",
+                "binary_sensor",
+                area_id="wohnzimmer",
+                device_class="occupancy",
+                original_name="WZ Motion",
+            ),
+        }
+        devices = discover_area_devices(hass, "wohnzimmer")
+        self.assertEqual(
+            devices.media_players,
+            (
+                "binary_sensor.tv_power",
+                "media_player.wohnzimmer_fernseher",
+                "remote.wohnzimmer_tv",
+            ),
+        )
+        self.assertEqual(devices.occupancy_sensors, ("binary_sensor.wz_occ",))
+
+    async def test_auto_movie_never_overrides_night_mode(self) -> None:
+        """Auto Movie must never pull a room out of `night` mood or revert it later."""
+        hass = FakeHass()
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry("bedroom", "Bedroom")
+        hass.label_registry.labels["lumina_no_night"] = FakeLabelEntry(
+            "lumina_no_night", "Lumina No Night"
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.bed_occ": FakeEntityEntry(
+                "binary_sensor.bed_occ",
+                "binary_sensor",
+                area_id="bedroom",
+                device_class="occupancy",
+            ),
+            "light.bed_lamp": FakeEntityEntry(
+                "light.bed_lamp",
+                "light",
+                area_id="bedroom",
+                original_name="Nightstand Lamp",
+                labels={"lumina_no_night"},
+            ),
+            "media_player.bed_tv": FakeEntityEntry(
+                "media_player.bed_tv",
+                "media_player",
+                area_id="bedroom",
+                original_name="Bedroom Apple TV",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.bed_occ", "on", fire=False)
+        hass.states.set(
+            "light.bed_lamp",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+        hass.states.set("media_player.bed_tv", "idle", fire=False)
+
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry("e_bed_tv", "Bedroom", {CONF_AREA_ID: "bedroom"}),
+            LightArbitrator(),
+        )
+        await ctrl.async_start()
+
+        # 1. TV playing while in NIGHT mood must NOT switch to movie or turn lamp on
+        await ctrl.async_set_mood(MOOD_NIGHT)
+        hass.states.set(
+            "media_player.bed_tv",
+            "idle",
+            {"app_name": "TV7", "app_id": "ch.init7.tv7"},
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_lamp").state, "off")
+
+        hass.states.set(
+            "media_player.bed_tv",
+            "playing",
+            {"media_content_type": "video", "app_name": "YouTube"},
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_lamp").state, "off")
+
+        # 2. Switch to AUTO while TV is playing -> Auto Movie kicks in (`movie`).
+        #    Then enter NIGHT -> turning TV off or disabling auto_movie must keep NIGHT!
+        hass.states.set("media_player.bed_tv", "idle", {})
+        await hass.flush_tasks()
+        await ctrl.async_set_mood(MOOD_AUTO)
+        hass.states.set(
+            "media_player.bed_tv",
+            "playing",
+            {"media_content_type": "video", "app_name": "YouTube"},
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_MOVIE)
+
+        await ctrl.async_set_mood(MOOD_NIGHT)
+        self.assertEqual(ctrl.mood, MOOD_NIGHT)
+        hass.states.set("media_player.bed_tv", "off", {})
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_lamp").state, "off")
+
+        # 3. Disabling auto_movie while in NIGHT leaves NIGHT completely untouched
+        await ctrl.async_set_auto_movie_enabled(False)
+        self.assertEqual(ctrl.mood, MOOD_NIGHT)
+
+        await ctrl.async_stop()
+
+    async def test_boot_restore_race_does_not_turn_on_lights_before_night_restored(
+        self,
+    ) -> None:
+        """Deferred listener activation prevents waking a sleeping bedroom on HA reboot."""
+        hass = FakeHass()
+        hass.label_registry.labels["lumina_no_night"] = FakeLabelEntry(
+            "lumina_no_night", "Lumina No Night"
+        )
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry(
+            "bedroom", "Bedroom", labels={"lumina_no_night"}
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.bed_occ": FakeEntityEntry(
+                "binary_sensor.bed_occ",
+                "binary_sensor",
+                area_id="bedroom",
+                device_class="occupancy",
+            ),
+            "light.bed_ceiling": FakeEntityEntry(
+                "light.bed_ceiling",
+                "light",
+                area_id="bedroom",
+                original_name="Ceiling",
+            ),
+        }
+        hass.states.set("sun.sun", "above_horizon", {"elevation": 25.0}, fire=False)
+        hass.states.set("binary_sensor.bed_occ", "unknown", fire=False)
+        hass.states.set(
+            "light.bed_ceiling",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry("e_bed_boot", "Bedroom", {CONF_AREA_ID: "bedroom"}),
+            LightArbitrator(),
+        )
+        await ctrl.async_start(attach_listeners=False)
+
+        # Occupancy flips unknown -> on BEFORE RestoreEntity loads MOOD_NIGHT
+        hass.states.set("binary_sensor.bed_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "off")
+
+        # Now RestoreEntity restores MOOD_NIGHT, then listeners activate
+        ctrl.restore_mood(MOOD_NIGHT)
+        ctrl.async_activate_listeners()
+
+        # Further motion pulses while sleeping stay 100% dark
+        hass.states.set("binary_sensor.bed_occ", "off")
+        await hass.flush_tasks()
+        hass.states.set("binary_sensor.bed_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.mood, MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "off")
+
+        await ctrl.async_stop()
+
+    async def test_leaving_night_mode_to_auto_respects_bright_daylight(self) -> None:
+        """Switching occupied bedroom `night -> auto` suppresses lights when bright."""
+        hass = FakeHass()
+        hass.label_registry.labels["lumina_no_night"] = FakeLabelEntry(
+            "lumina_no_night", "Lumina No Night"
+        )
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry(
+            "bedroom", "Bedroom", labels={"lumina_no_night"}
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.bed_occ": FakeEntityEntry(
+                "binary_sensor.bed_occ",
+                "binary_sensor",
+                area_id="bedroom",
+                device_class="occupancy",
+            ),
+            "sensor.bed_lux": FakeEntityEntry(
+                "sensor.bed_lux",
+                "sensor",
+                area_id="bedroom",
+                device_class="illuminance",
+            ),
+            "light.bed_ceiling": FakeEntityEntry(
+                "light.bed_ceiling",
+                "light",
+                area_id="bedroom",
+                original_name="Ceiling",
+            ),
+        }
+        hass.states.set("sun.sun", "above_horizon", {"elevation": 35.0}, fire=False)
+        hass.states.set("binary_sensor.bed_occ", "on", fire=False)
+        hass.states.set("sensor.bed_lux", "500", fire=False)
+        hass.states.set(
+            "light.bed_ceiling",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry("e_bed_day", "Bedroom", {CONF_AREA_ID: "bedroom"}),
+            LightArbitrator(),
+        )
+        await ctrl.async_start()
+        await ctrl.async_set_mood(MOOD_NIGHT)
+        await ctrl.async_manual_turn_on()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "off")
+
+        # Bright morning: switching night -> auto must transition to suppressed_daylight!
+        await ctrl.async_set_mood(MOOD_AUTO)
+        self.assertEqual(ctrl.room_state, STATE_SUPPRESSED_DAYLIGHT)
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "off")
+
+        # Dark morning: switching night -> auto turns lights ON cleanly
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -10.0}, fire=False)
+        hass.states.set("sensor.bed_lux", "5", fire=False)
+        ctrl._evaluate_daylight(force_immediate=True)
+        await ctrl.async_set_mood(MOOD_NIGHT)
+        await ctrl.async_set_mood(MOOD_AUTO)
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.bed_ceiling").state, "on")
+
+        await ctrl.async_stop()
+
+    async def test_night_lock_switch_and_area_label_protect_bedroom_from_hub(
+        self,
+    ) -> None:
+        """Night Lock switch & `lumina_night_lock` label keep Bedroom in `night` on Hub exit."""
+        hass = FakeHass()
+        hass.label_registry.labels = {
+            "lbl_no_night": FakeLabelEntry("lbl_no_night", "lumina_no_night"),
+            "lbl_night_lock": FakeLabelEntry("lbl_night_lock", "lumina_night_lock"),
+        }
+        hass.area_registry.areas["living"] = FakeAreaEntry("living", "Living Room")
+        hass.area_registry.areas["bed_label"] = FakeAreaEntry(
+            "bed_label", "Master Bedroom", labels={"lbl_no_night", "lbl_night_lock"}
+        )
+        hass.area_registry.areas["bed_switch"] = FakeAreaEntry(
+            "bed_switch", "Guest Bedroom", labels={"lbl_no_night"}
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.living_occ": FakeEntityEntry(
+                "binary_sensor.living_occ",
+                "binary_sensor",
+                area_id="living",
+                device_class="occupancy",
+            ),
+            "binary_sensor.bed_label_occ": FakeEntityEntry(
+                "binary_sensor.bed_label_occ",
+                "binary_sensor",
+                area_id="bed_label",
+                device_class="occupancy",
+            ),
+            "binary_sensor.bed_switch_occ": FakeEntityEntry(
+                "binary_sensor.bed_switch_occ",
+                "binary_sensor",
+                area_id="bed_switch",
+                device_class="occupancy",
+            ),
+            "light.living_lamp": FakeEntityEntry(
+                "light.living_lamp", "light", area_id="living", original_name="Lamp"
+            ),
+            "light.bed_label_ceiling": FakeEntityEntry(
+                "light.bed_label_ceiling",
+                "light",
+                area_id="bed_label",
+                original_name="Ceiling",
+            ),
+            "light.bed_switch_ceiling": FakeEntityEntry(
+                "light.bed_switch_ceiling",
+                "light",
+                area_id="bed_switch",
+                original_name="Ceiling",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        for occ in (
+            "binary_sensor.living_occ",
+            "binary_sensor.bed_label_occ",
+            "binary_sensor.bed_switch_occ",
+        ):
+            hass.states.set(occ, "on", fire=False)
+        for lid in (
+            "light.living_lamp",
+            "light.bed_label_ceiling",
+            "light.bed_switch_ceiling",
+        ):
+            hass.states.set(
+                lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False
+            )
+
+        arb = LightArbitrator()
+        ctrl_living = RoomController(
+            hass, FakeConfigEntry("e_liv", "Living Room", {CONF_AREA_ID: "living"}), arb
+        )
+        ctrl_bed_label = RoomController(
+            hass,
+            FakeConfigEntry("e_bl", "Master Bedroom", {CONF_AREA_ID: "bed_label"}),
+            arb,
+        )
+        ctrl_bed_switch = RoomController(
+            hass,
+            FakeConfigEntry("e_bs", "Guest Bedroom", {CONF_AREA_ID: "bed_switch"}),
+            arb,
+        )
+        hub = HubController(
+            hass,
+            FakeConfigEntry(
+                "e_hub",
+                "Lumina Home",
+                {CONF_ENTRY_TYPE: ENTRY_TYPE_HUB, CONF_NAME: "Lumina Home"},
+            ),
+            arb,
+        )
+        await ctrl_living.async_start()
+        await ctrl_bed_label.async_start()
+        await ctrl_bed_switch.async_start()
+        await hub.async_start()
+        hub.attach_room(ctrl_living)
+        hub.attach_room(ctrl_bed_label)
+        hub.attach_room(ctrl_bed_switch)
+
+        # Enable Night Lock via switch on Guest Bedroom; Master Bedroom uses Area label
+        self.assertTrue(ctrl_bed_label.devices.area_night_lock)
+        self.assertTrue(ctrl_bed_label.night_lock_enabled)
+        self.assertFalse(ctrl_bed_switch.night_lock_enabled)
+        await ctrl_bed_switch.async_set_night_lock_enabled(True)
+        self.assertTrue(ctrl_bed_switch.night_lock_enabled)
+
+        # 1. Hub Night Mode ON puts ALL rooms into `night`
+        await hub.async_set_night_mode(True)
+        self.assertEqual(ctrl_living.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_bed_label.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_bed_switch.mood, MOOD_NIGHT)
+        self.assertTrue(ctrl_bed_label.is_night_locked)
+        self.assertTrue(ctrl_bed_switch.is_night_locked)
+
+        # 2. Hub Night Mode OFF wakes Living Room ONLY; both bedrooms stay in `night`!
+        await hub.async_set_night_mode(False)
+        self.assertEqual(ctrl_living.mood, MOOD_AUTO)
+        self.assertEqual(ctrl_bed_label.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_bed_switch.mood, MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_label_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.bed_switch_ceiling").state, "off")
+
+        # 3. Hub Home Mood (`day`) and Hub All Lights ON still skip both locked bedrooms!
+        await hub.async_set_home_mood(MOOD_DAY)
+        self.assertEqual(ctrl_living.mood, MOOD_DAY)
+        self.assertEqual(ctrl_bed_label.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_bed_switch.mood, MOOD_NIGHT)
+
+        await hub.async_set_all_lights(True)
+        self.assertEqual(hass.states.get("light.living_lamp").state, "on")
+        self.assertEqual(hass.states.get("light.bed_label_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.bed_switch_ceiling").state, "off")
+
+        # 4. Hub Emergency Mode STILL blasts 100% everywhere and restores bedrooms to dark `night`
+        await hub.async_set_emergency_mode(True)
+        self.assertEqual(hass.states.get("light.bed_label_ceiling").state, "on")
+        self.assertEqual(hass.states.get("light.bed_switch_ceiling").state, "on")
+        await hub.async_set_emergency_mode(False)
+        self.assertEqual(ctrl_bed_label.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_bed_switch.mood, MOOD_NIGHT)
+        self.assertEqual(hass.states.get("light.bed_label_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.bed_switch_ceiling").state, "off")
+
+        # 5. Direct bedroom mood change (e.g. bedside Zigbee button) wakes bedroom cleanly!
+        await ctrl_bed_label.async_set_mood(MOOD_AUTO)
+        await ctrl_bed_switch.async_set_mood(MOOD_AUTO)
+        self.assertEqual(ctrl_bed_label.mood, MOOD_AUTO)
+        self.assertEqual(ctrl_bed_switch.mood, MOOD_AUTO)
+        self.assertFalse(ctrl_bed_label.is_night_locked)
+        self.assertFalse(ctrl_bed_switch.is_night_locked)
+
+        await hub.async_stop()
+        await ctrl_living.async_stop()
+        await ctrl_bed_label.async_stop()
+        await ctrl_bed_switch.async_stop()
 
 
 if __name__ == "__main__":

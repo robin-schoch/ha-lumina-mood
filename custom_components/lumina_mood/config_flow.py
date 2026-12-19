@@ -34,6 +34,7 @@ from .const import (
     CONF_OCCUPANCY_SENSORS,
     CONF_PRIMARY_LIGHTS,
     CONF_SECONDARY_LIGHTS,
+    CONF_TV_OFF_LIGHTS,
     CONF_WEATHER_ENTITY,
     DEFAULT_HUB_NAME,
     DOMAIN,
@@ -233,6 +234,7 @@ class LuminaMoodOptionsFlow(OptionsFlow):
                     (CONF_PRIMARY_LIGHTS, fresh.primary_lights),
                     (CONF_SECONDARY_LIGHTS, fresh.secondary_lights),
                     (CONF_ACCENT_LIGHTS, fresh.accent_lights),
+                    (CONF_TV_OFF_LIGHTS, fresh.tv_off_lights),
                     (CONF_MEDIA_PLAYERS, fresh.media_players),
                 ):
                     submitted = cleaned.get(key)
@@ -321,11 +323,20 @@ class LuminaMoodOptionsFlow(OptionsFlow):
                     selector.EntitySelectorConfig(domain=LIGHT_DOMAIN, multiple=True)
                 ),
                 vol.Optional(
+                    CONF_TV_OFF_LIGHTS,
+                    default=_default_list(
+                        CONF_TV_OFF_LIGHTS, discovered.tv_off_lights
+                    ),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=LIGHT_DOMAIN, multiple=True)
+                ),
+                vol.Optional(
                     CONF_MEDIA_PLAYERS,
                     default=_default_list(CONF_MEDIA_PLAYERS, discovered.media_players),
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
-                        domain=MEDIA_PLAYER_DOMAIN, multiple=True
+                        domain=[MEDIA_PLAYER_DOMAIN, "remote", BINARY_SENSOR_DOMAIN],
+                        multiple=True,
                     )
                 ),
                 vol.Optional(

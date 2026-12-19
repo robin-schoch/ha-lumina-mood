@@ -36,6 +36,7 @@ from .const import (
     CONF_OCCUPANCY_SENSORS,
     CONF_PRIMARY_LIGHTS,
     CONF_SECONDARY_LIGHTS,
+    CONF_TV_OFF_LIGHTS,
     CONF_WEATHER_ENTITY,
     DEFAULT_BRIGHT_THRESHOLD_LUX,
     DEFAULT_CIRCADIAN_TICK_SECONDS,
@@ -63,6 +64,7 @@ from .const import (
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
     SUN_ENTITY_ID,
+    TV_ON_STATES,
 )
 from .daylight import DaylightConfig, DaylightEngine, DaylightSnapshot
 from .discovery import (
@@ -75,6 +77,42 @@ from .light_engine import LightArbitrator, LightEngine
 from .moods import EMERGENCY_PROFILE, MoodProfile, resolve_mood_profile
 
 _LOGGER = logging.getLogger(__name__)
+
+_AUDIO_CONTENT_TYPES: frozenset[str] = frozenset(
+    {"music", "podcast", "playlist", "track"}
+)
+_AUDIO_APP_KEYWORDS: tuple[str, ...] = (
+    "spotify",
+    "apple music",
+    "music",
+    "podcast",
+    "tidal",
+    "deezer",
+    "soundcloud",
+    "radio",
+    "tunein",
+    "sonos",
+    "airplay",
+    "bluetooth",
+    "phono",
+    "tuner",
+)
+_IDLE_HOME_APPS: frozenset[str] = frozenset(
+    {
+        "",
+        "none",
+        "home",
+        "headboard",
+        "launcher",
+        "backdrop",
+        "ambient",
+        "screensaver",
+        "screen saver",
+        "dream",
+        "settings",
+        "einstellungen",
+    }
+)
 
 ListenerCallback = Callable[[], None]
 
@@ -109,6 +147,7 @@ class RoomController:
         self._daylight_harvesting_enabled: bool = True
         self._auto_movie_enabled: bool = True
         self._door_entry_enabled: bool = True
+        self._night_lock_enabled: bool = False
         self._occupancy_hold_seconds: float = float(DEFAULT_OCCUPANCY_HOLD_SECONDS)
         self._cooldown_seconds: float = float(DEFAULT_COOLDOWN_SECONDS)
         self._dark_threshold_lux: float = DEFAULT_DARK_THRESHOLD_LUX
@@ -120,6 +159,7 @@ class RoomController:
         self._previous_mood: str = MOOD_AUTO
         self._pre_movie_mood: str | None = None
         self._auto_movie_active: bool = False
+        self._tv_on: bool = False
 
         # Occupancy & lighting state machine
         self._room_state: str = STATE_OFF
@@ -145,6 +185,7 @@ class RoomController:
         self._snooze_timer: CALLBACK_TYPE | None = None
         self._calibration_timer: CALLBACK_TYPE | None = None
         self._listeners: set[ListenerCallback] = set()
+        self._listeners_active: bool = False
 
     # ------------------------------------------------------------------
     # Properties
@@ -181,9 +222,24 @@ class RoomController:
         return self._auto_movie_enabled
 
     @property
+    def is_tv_on(self) -> bool:
+        """Return True if any room TV / video display entity is currently on."""
+        return self._tv_on
+
+    @property
     def door_entry_enabled(self) -> bool:
         """Return True if opening a room door sensor triggers lights on entry."""
         return self._door_entry_enabled
+
+    @property
+    def night_lock_enabled(self) -> bool:
+        """Return True if Night Lock protects this room from whole-home exits."""
+        return self._night_lock_enabled or self.devices.area_night_lock
+
+    @property
+    def is_night_locked(self) -> bool:
+        """Return True when Night Lock is enabled and this room is currently in Night mood."""
+        return self.night_lock_enabled and self._mood == MOOD_NIGHT
 
     @property
     def occupancy_hold_seconds(self) -> float:
@@ -319,7 +375,12 @@ class RoomController:
                 None if self._snooze_until is None else self._snooze_until.isoformat()
             ),
             "auto_movie_active": self._auto_movie_active,
+            "tv_on": self._tv_on,
+            "tv_off_lights": list(self.devices.tv_off_lights),
             "door_entry_enabled": self._door_entry_enabled,
+            "night_lock_enabled": self.night_lock_enabled,
+            "night_locked": self.is_night_locked,
+            "area_night_lock": self.devices.area_night_lock,
             "area_ids": list(self.area_ids),
             "occupancy_sensors": list(self.devices.occupancy_sensors),
             "suppressed_occupancy_sensors": list(
@@ -361,8 +422,8 @@ class RoomController:
         for listener in list(self._listeners):
             listener()
 
-    async def async_start(self) -> None:
-        """Load persisted calibration, discover area devices, and attach listeners."""
+    async def async_start(self, *, attach_listeners: bool = True) -> None:
+        """Load persisted calibration, discover area devices, and optionally attach listeners."""
         saved = await self._store.async_load()
         if isinstance(saved, dict):
             saved_lux = saved.get("estimated_light_lux")
@@ -373,16 +434,31 @@ class RoomController:
                 )
 
         self._refresh_devices()
-        self._attach_device_listeners()
-        self._attach_core_listeners()
-
         # Bootstrap initial sensor readings cleanly
         self._sensor_occupied = self._compute_any_occupancy_on()
+        self._tv_on = self._compute_any_tv_on()
         self._evaluate_daylight(force_immediate=True)
+        if attach_listeners:
+            self.async_activate_listeners()
+        else:
+            self._notify_listeners()
+
+    def async_activate_listeners(self) -> None:
+        """Attach live device & core listeners after entity state restoration finishes."""
+        if self._listeners_active:
+            return
+        self._listeners_active = True
+        # Re-read readings after restored thresholds/dwell/mood are loaded
+        self._sensor_occupied = self._compute_any_occupancy_on()
+        self._tv_on = self._compute_any_tv_on()
+        self._evaluate_daylight(force_immediate=True)
+        self._attach_device_listeners()
+        self._attach_core_listeners()
         self._notify_listeners()
 
     async def async_stop(self) -> None:
         """Detach all listeners, cancel timers, and release arbitrator claims."""
+        self._listeners_active = False
         self._clear_all_timers()
         self._detach_device_listeners()
         self._detach_core_listeners()
@@ -437,6 +513,17 @@ class RoomController:
                         eid, f"{role_name} (auto)"
                     )
 
+        raw_tv_off = set(discovered.tv_off_lights) | set(
+            opts.get(CONF_TV_OFF_LIGHTS) or ()
+        )
+        tv_off_lights = tuple(sorted(lid for lid in raw_tv_off if lid not in excluded))
+        for eid in tv_off_lights:
+            if eid in reasons and "no-tv" not in reasons[eid]:
+                if reasons[eid].endswith(")"):
+                    reasons[eid] = f"{reasons[eid][:-1]}, no-tv)"
+                else:
+                    reasons[eid] = f"{reasons[eid]} (no-tv)"
+
         self.devices = AreaDevices(
             occupancy_sensors=_pick_list(
                 CONF_OCCUPANCY_SENSORS, discovered.occupancy_sensors
@@ -452,10 +539,12 @@ class RoomController:
             door_sensors=_pick_list(CONF_DOOR_SENSORS, discovered.door_sensors),
             excluded_lights=discovered.excluded_lights,
             no_night_lights=discovered.no_night_lights,
+            tv_off_lights=tv_off_lights,
             only_moods_by_light=discovered.only_moods_by_light,
             blocked_moods_by_light=discovered.blocked_moods_by_light,
             suppressed_occupancy_sensors=discovered.suppressed_occupancy_sensors,
             light_reasons=reasons,
+            area_night_lock=discovered.area_night_lock,
         )
 
     def _attach_device_listeners(self) -> None:
@@ -640,6 +729,10 @@ class RoomController:
         """Restore persisted door entry trigger toggle silently."""
         self._door_entry_enabled = enabled
 
+    def restore_night_lock_enabled(self, enabled: bool) -> None:
+        """Restore persisted night lock toggle silently."""
+        self._night_lock_enabled = enabled
+
     def restore_occupancy_hold_seconds(self, seconds: float) -> None:
         """Restore persisted occupancy hold silently."""
         self._occupancy_hold_seconds = max(0.0, float(seconds))
@@ -703,14 +796,26 @@ class RoomController:
         self._auto_movie_enabled = enabled
         if not enabled and self._auto_movie_active:
             self._auto_movie_active = False
-            if self._pre_movie_mood:
-                await self.async_set_mood(self._pre_movie_mood)
-                self._pre_movie_mood = None
+            restore = self._pre_movie_mood
+            self._pre_movie_mood = None
+            if restore and self._mood == MOOD_MOVIE:
+                await self.async_set_mood(restore)
         self._notify_listeners()
 
     async def async_set_door_entry_enabled(self, enabled: bool) -> None:
         """Enable or disable instant lighting on door open (entry-only trigger)."""
         self._door_entry_enabled = enabled
+        self._notify_listeners()
+
+    async def async_set_night_lock_enabled(self, enabled: bool) -> None:
+        """Enable or disable Night Lock protection for this room."""
+        self._night_lock_enabled = enabled
+        if not enabled and self.devices.area_night_lock:
+            _LOGGER.debug(
+                "%s: Night Lock switch turned off, but Area still carries a "
+                "lumina_night_lock label so Night Lock remains active",
+                self.room_name,
+            )
         self._notify_listeners()
 
     def set_occupancy_hold_seconds(self, seconds: float) -> None:
@@ -751,15 +856,39 @@ class RoomController:
         if mood not in MOODS_LIST:
             _LOGGER.warning("Ignoring unknown mood '%s'", mood)
             return
+        prev_mood = self._mood
+        prev_allow_daylight = self.current_profile.allow_daylight_suppression
+        if mood == MOOD_NIGHT:
+            self._auto_movie_active = False
+            self._pre_movie_mood = None
         if mood != self._mood:
             self._previous_mood = self._mood
             self._mood = mood
         self._manual_override = False
         self._manual_override_off = False
-        if self.is_lights_active and not self._emergency_active:
-            await self._async_apply_current_lighting(
-                reroll_gradients=True, force_apply=True
-            )
+        if not self._emergency_active:
+            if self.is_lights_active:
+                should_check_daylight = (
+                    mood == MOOD_AUTO
+                    or prev_mood == MOOD_NIGHT
+                    or not prev_allow_daylight
+                )
+                if should_check_daylight and self._should_suppress_for_daylight():
+                    await self._async_turn_off_room(
+                        force=False, target_state=STATE_SUPPRESSED_DAYLIGHT
+                    )
+                else:
+                    await self._async_apply_current_lighting(
+                        reroll_gradients=True, force_apply=True
+                    )
+            elif (
+                self._room_state == STATE_SUPPRESSED_DAYLIGHT
+                and self._automation_enabled
+                and self._sensor_occupied
+                and not self.is_snoozed
+                and not self._should_suppress_for_daylight()
+            ):
+                await self._async_activate_on(bypass_daylight=False)
         self._notify_listeners()
 
     async def async_previous_mood(self) -> None:
@@ -1097,45 +1226,119 @@ class RoomController:
                 self._start_hold_timer(self._occupancy_hold_seconds)
             self._notify_listeners()
 
+    def _compute_any_tv_on(self) -> bool:
+        """Return True if any configured TV / video entity in this room is on."""
+        for mp_id in self.devices.media_players:
+            st = self.hass.states.get(mp_id)
+            if st is None:
+                continue
+            state_val = str(st.state or "").lower()
+            if state_val not in TV_ON_STATES:
+                continue
+            dev_class = str(st.attributes.get("device_class") or "").lower()
+            content_type = str(st.attributes.get("media_content_type") or "").lower()
+            app_name = str(st.attributes.get("app_name") or "").strip().lower()
+            app_id = str(st.attributes.get("app_id") or "").strip().lower()
+            source = str(st.attributes.get("source") or "").strip().lower()
+            app_haystack = f"{app_name} {app_id} {source}"
+            is_audio_app = any(kw in app_haystack for kw in _AUDIO_APP_KEYWORDS)
+            if dev_class == "receiver" and (
+                (state_val in ("on", "playing") and is_audio_app)
+                or (state_val == "playing" and content_type in _AUDIO_CONTENT_TYPES)
+            ):
+                continue
+            return True
+        return False
+
+    def _is_media_player_watching_video(self, st: Any) -> bool:
+        """Return True when a TV/media player is actively displaying video or a live-TV app.
+
+        Handles IPTV/live-TV apps such as Init7 (`TV7`), Zattoo, Blue TV, Sky, or Kodi
+        that report `idle` with an active `app_name`/`app_id`, as well as smart TVs
+        that report `on` instead of `playing`.
+        """
+        state_val = str(st.state or "").lower()
+        content_type = str(st.attributes.get("media_content_type") or "").lower()
+        dev_class = str(st.attributes.get("device_class") or "").lower()
+        app_name = str(st.attributes.get("app_name") or "").strip()
+        app_id = str(st.attributes.get("app_id") or "").strip()
+        source = str(st.attributes.get("source") or "").strip()
+        app_haystack = f"{app_name} {app_id}".lower()
+        is_audio_app = any(kw in app_haystack for kw in _AUDIO_APP_KEYWORDS)
+
+        if content_type in _AUDIO_CONTENT_TYPES:
+            return False
+        if state_val == "playing":
+            return not is_audio_app
+        if state_val == "on":
+            if is_audio_app:
+                return False
+            return not (
+                dev_class == "receiver"
+                and any(kw in source.lower() for kw in _AUDIO_APP_KEYWORDS)
+            )
+        if state_val == "idle":
+            norm_app = app_name.lower()
+            norm_id = app_id.lower()
+            if (norm_app and norm_app not in _IDLE_HOME_APPS) or (
+                norm_id and norm_id not in _IDLE_HOME_APPS
+            ):
+                return not is_audio_app
+            return False
+        return False
+
     @callback
     def _async_on_media_player_event(self, event: Event) -> None:
-        if not self._auto_movie_enabled or not self._automation_enabled:
+        if not self._automation_enabled:
             return
         self.hass.async_create_task(self._async_handle_media_change())
 
     async def _async_handle_media_change(self) -> None:
+        prev_tv_on = self._tv_on
+        self._tv_on = self._compute_any_tv_on()
         if self._emergency_active:
             return
-        any_tv_playing = False
-        for mp_id in self.devices.media_players:
-            st = self.hass.states.get(mp_id)
-            if st is None or st.state != "playing":
-                continue
-            # Ignore pure music playback on a TV/receiver if media_content_type is music
-            content_type = str(st.attributes.get("media_content_type") or "").lower()
-            if content_type in ("music", "podcast", "playlist", "track"):
-                continue
-            any_tv_playing = True
-            break
 
-        # Only trigger auto-movie when it's not bright midday
-        sun_elev = self._read_sun_elevation()
-        dusk_or_dark = (
-            not self._daylight.snapshot.sufficient
-            or (sun_elev is not None and sun_elev < 12.0)
-        )
+        mood_changed = False
+        if self._auto_movie_enabled:
+            any_tv_watching = any(
+                (st := self.hass.states.get(mp_id)) is not None
+                and self._is_media_player_watching_video(st)
+                for mp_id in self.devices.media_players
+            )
 
-        if any_tv_playing and dusk_or_dark and not self._auto_movie_active:
-            if self._mood != MOOD_MOVIE:
-                self._pre_movie_mood = self._mood
-                self._auto_movie_active = True
-                await self.async_set_mood(MOOD_MOVIE)
-        elif not any_tv_playing and self._auto_movie_active:
-            self._auto_movie_active = False
-            restore = self._pre_movie_mood or MOOD_AUTO
-            self._pre_movie_mood = None
-            if self._mood == MOOD_MOVIE:
-                await self.async_set_mood(restore)
+            # Only trigger auto-movie when it's not bright midday
+            sun_elev = self._read_sun_elevation()
+            dusk_or_dark = (
+                not self._daylight.snapshot.sufficient
+                or (sun_elev is not None and sun_elev < 12.0)
+            )
+
+            if any_tv_watching and dusk_or_dark and not self._auto_movie_active:
+                if self._mood not in (MOOD_MOVIE, MOOD_NIGHT):
+                    self._pre_movie_mood = self._mood
+                    self._auto_movie_active = True
+                    mood_changed = True
+                    await self.async_set_mood(MOOD_MOVIE)
+            elif not any_tv_watching and self._auto_movie_active:
+                self._auto_movie_active = False
+                restore = self._pre_movie_mood or MOOD_AUTO
+                self._pre_movie_mood = None
+                if self._mood == MOOD_MOVIE:
+                    mood_changed = True
+                    await self.async_set_mood(restore)
+
+        if not mood_changed and self._tv_on != prev_tv_on:
+            if (
+                self.devices.tv_off_lights
+                and self.is_lights_active
+                and not self._manual_override
+                and not self.is_snoozed
+            ):
+                await self._async_apply_current_lighting(
+                    reroll_gradients=False, force_apply=True
+                )
+            self._notify_listeners()
 
     @callback
     def _async_periodic_tick(self, _now: datetime) -> None:
@@ -1185,7 +1388,14 @@ class RoomController:
             return
         # Ignore irrelevant domains completely
         domain = entity_id.split(".", 1)[0]
-        if domain not in ("light", "binary_sensor", "sensor", "media_player", "select"):
+        if domain not in (
+            "light",
+            "binary_sensor",
+            "sensor",
+            "media_player",
+            "select",
+            "remote",
+        ):
             return
         # Ignore our own lumina_mood entities!
         entity_reg = er.async_get(self.hass)
@@ -1238,10 +1448,26 @@ class RoomController:
         """Apply debounced device re-discovery; re-attach device listeners only if changed."""
         self._registry_refresh_timer = None
         previous_devices = self.devices
+        prev_tv_off = previous_devices.tv_off_lights
+        prev_tv_on = self._tv_on
         self._refresh_devices()
         if self.devices != previous_devices:
             self._attach_device_listeners()
             self._sensor_occupied = self._compute_any_occupancy_on()
+            self._tv_on = self._compute_any_tv_on()
+            if (
+                (self.devices.tv_off_lights != prev_tv_off or self._tv_on != prev_tv_on)
+                and self.is_lights_active
+                and not self._emergency_active
+                and not self._manual_override
+                and not self.is_snoozed
+                and self._automation_enabled
+            ):
+                self.hass.async_create_task(
+                    self._async_apply_current_lighting(
+                        reroll_gradients=False, force_apply=True
+                    )
+                )
             self._notify_listeners()
 
     # ------------------------------------------------------------------
@@ -1487,6 +1713,7 @@ class RoomController:
         only_map = self.devices.only_moods_by_light
         blocked_map = self.devices.blocked_moods_by_light
         no_night_set = set(self.devices.no_night_lights)
+        tv_off_set = set(self.devices.tv_off_lights)
 
         def _is_allowed(light_id: str) -> bool:
             only_moods = only_map.get(light_id)
@@ -1494,6 +1721,8 @@ class RoomController:
                 return False
             blocked_moods = blocked_map.get(light_id)
             if blocked_moods and (active_moods & set(blocked_moods)):
+                return False
+            if self._tv_on and light_id in tv_off_set:
                 return False
             return not (is_night and light_id in no_night_set)
 

@@ -48,7 +48,8 @@
           "secondary_lights": "Secondary (Lamp / Ambient) Lights",
           "accent_lights": "Accent / Gradient Strip Lights",
           "excluded_lights": "Excluded Lights",
-          "media_players": "TV / Video Media Players (Auto Movie)",
+          "tv_off_lights": "Lights to Turn Off When TV Is On",
+          "media_players": "TV / Video Media Players (Auto Movie & TV Glare Off)",
           "weather_entity": "Weather Entity"
         }
       },
@@ -223,6 +224,9 @@
       },
       "door_entry": {
         "name": "Door Entry Trigger"
+      },
+      "night_lock": {
+        "name": "Night Lock"
       },
       "night_mode": {
         "name": "Night Mode"

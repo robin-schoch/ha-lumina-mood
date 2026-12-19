@@ -146,7 +146,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def _handle_set_mood(call: ServiceCall) -> None:
         mood = call.data[ATTR_MOOD]
+        is_broadcast = not call.data.get(ATTR_ENTRY_ID) and not call.data.get(
+            ATTR_DEVICE_ID
+        )
         for controller in _resolve_target_controllers(hass, call):
+            if is_broadcast and mood != MOOD_NIGHT and controller.is_night_locked:
+                continue
             await controller.async_set_mood(mood)
 
     async def _handle_snooze(call: ServiceCall) -> None:
@@ -179,7 +184,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
             await hub.async_set_night_mode(enabled)
             return
         target_mood = MOOD_NIGHT if enabled else MOOD_AUTO
-        controllers = list(store["controllers"].values())
+        controllers = [
+            c
+            for c in store["controllers"].values()
+            if enabled or not c.is_night_locked
+        ]
         if controllers:
             await asyncio.gather(*(c.async_set_mood(target_mood) for c in controllers))
 
@@ -231,20 +240,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: LuminaConfigEntry) -> bo
         hub = HubController(hass, entry, arbitrator)
         await hub.async_start()
         entry.runtime_data = hub
-        store["hub"] = hub
-        for room_ctrl in list(store["controllers"].values()):
-            hub.attach_room(room_ctrl)
-
         _async_register_services(hass)
         await async_register_frontend(hass)
         await hass.config_entries.async_forward_entry_setups(entry, HUB_PLATFORMS)
+        store["hub"] = hub
+        for room_ctrl in list(store["controllers"].values()):
+            hub.attach_room(room_ctrl)
         entry.async_on_unload(entry.add_update_listener(async_reload_entry))
         return True
 
     controller = RoomController(hass, entry, arbitrator)
-    await controller.async_start()
-
+    await controller.async_start(attach_listeners=False)
     entry.runtime_data = controller
+
+    _async_register_services(hass)
+    await async_register_frontend(hass)
+
+    await hass.config_entries.async_forward_entry_setups(entry, ROOM_PLATFORMS)
+    controller.async_activate_listeners()
+
     store["controllers"][entry.entry_id] = controller
     hub: HubController | None = store.get("hub")
     if hub is not None:
@@ -258,10 +272,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: LuminaConfigEntry) -> bo
             data={},
         )
 
-    _async_register_services(hass)
-    await async_register_frontend(hass)
-
-    await hass.config_entries.async_forward_entry_setups(entry, ROOM_PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 

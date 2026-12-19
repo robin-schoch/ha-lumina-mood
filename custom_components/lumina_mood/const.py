@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lumina_mood"
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 FRONTEND_SCRIPT_URL = f"/{DOMAIN}/lumina-mood-card.js"
 FRONTEND_SCRIPT_VERSIONED_URL = f"{FRONTEND_SCRIPT_URL}?v={VERSION}"
 WS_TYPE_GET_ROOMS = f"{DOMAIN}/get_rooms"
@@ -28,6 +28,7 @@ CONF_PRIMARY_LIGHTS = "primary_lights"
 CONF_SECONDARY_LIGHTS = "secondary_lights"
 CONF_ACCENT_LIGHTS = "accent_lights"
 CONF_EXCLUDED_LIGHTS = "excluded_lights"
+CONF_TV_OFF_LIGHTS = "tv_off_lights"
 CONF_AUTO_DISCOVER = "auto_discover"
 
 # Home Assistant Label (tag) names/IDs recognized for zero-click light/sensor tagging
@@ -42,6 +43,22 @@ LABEL_NO_NIGHT_ALIASES: frozenset[str] = frozenset(
 LABEL_ALLOW_NIGHT_ALIASES: frozenset[str] = frozenset(
     {"lumina_allow_night", "allow_night"}
 )
+LABEL_NIGHT_LOCK_ALIASES: frozenset[str] = frozenset(
+    {
+        "lumina_night_lock",
+        "night_lock",
+        "lumina_independent_night",
+        "independent_night",
+        "lumina_sleep_lock",
+        "sleep_lock",
+    }
+)
+LABEL_NO_TV_ALIASES: frozenset[str] = frozenset(
+    {"lumina_no_tv", "no_tv", "lumina_off_on_tv", "off_on_tv", "lumina_tv_off", "tv_off"}
+)
+LABEL_ALLOW_TV_ALIASES: frozenset[str] = frozenset({"lumina_allow_tv", "allow_tv"})
+LABEL_TV_ALIASES: frozenset[str] = frozenset({"lumina_tv", "tv_sensor"})
+TV_ON_STATES: frozenset[str] = frozenset({"on", "playing", "paused", "buffering", "idle"})
 LABEL_ONLY_MOOD_PREFIXES: tuple[str, ...] = ("lumina_only_", "only_")
 LABEL_NO_MOOD_PREFIXES: tuple[str, ...] = ("lumina_no_", "no_")
 LABEL_ROOM_PREFIXES: tuple[str, ...] = ("lumina_room_", "lumina_area_")

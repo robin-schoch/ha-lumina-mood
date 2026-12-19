@@ -206,6 +206,7 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
         only_map = dev.only_moods_by_light
         blocked_map = dev.blocked_moods_by_light
         no_night_set = set(dev.no_night_lights)
+        tv_off_set = set(dev.tv_off_lights)
         items: list[str] = []
         for code, group in (
             ("P", dev.primary_lights),
@@ -229,6 +230,8 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
                         badges.append(f"no:{','.join(blocked)}")
                 elif eid in no_night_set:
                     badges.append("day-only")
+                if eid in tv_off_set:
+                    badges.append("no-tv")
                 tag_suffix = f"|{';'.join(badges)}" if badges else ""
                 items.append(f"{_short_id(eid)} [{code}:{state_str}{tag_suffix}]")
         return _join_truncated(items)
@@ -241,6 +244,7 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
 
         lights_detail: list[dict[str, Any]] = []
         summary_lines: list[str] = []
+        tv_off_set = set(dev.tv_off_lights)
         role_groups = (
             ("primary", dev.primary_lights),
             ("secondary", dev.secondary_lights),
@@ -271,6 +275,7 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
                     "reason": reason,
                     "state": state_str,
                     "available": state_str not in ("unavailable", "unknown", "missing"),
+                    "tv_off": eid in tv_off_set,
                 }
                 if brightness_pct is not None:
                     entry["brightness_pct"] = brightness_pct
@@ -293,6 +298,7 @@ class ManagedLightsSensor(LuminaEntity, SensorEntity):
             "secondary_lights": list(dev.secondary_lights),
             "accent_lights": list(dev.accent_lights),
             "no_night_lights": list(dev.no_night_lights),
+            "tv_off_lights": list(dev.tv_off_lights),
             "excluded_lights": list(dev.excluded_lights),
             "classification": dict(dev.light_reasons),
         }

@@ -23,14 +23,18 @@ from .const import (
     DOMAIN,
     LABEL_ACCENT_ALIASES,
     LABEL_ALLOW_NIGHT_ALIASES,
+    LABEL_ALLOW_TV_ALIASES,
     LABEL_EXCLUDE_ALIASES,
     LABEL_INCLUDE_ALIASES,
+    LABEL_NIGHT_LOCK_ALIASES,
     LABEL_NO_MOOD_PREFIXES,
     LABEL_NO_NIGHT_ALIASES,
+    LABEL_NO_TV_ALIASES,
     LABEL_ONLY_MOOD_PREFIXES,
     LABEL_PRIMARY_ALIASES,
     LABEL_ROOM_PREFIXES,
     LABEL_SECONDARY_ALIASES,
+    LABEL_TV_ALIASES,
     MOOD_NIGHT,
     MOODS_LIST,
 )
@@ -103,6 +107,16 @@ VIDEO_MEDIA_KEYWORDS: tuple[str, ...] = (
     "lg_webos",
     "samsung",
     "bravia",
+    "sony",
+    "philips",
+    "hisense",
+    "tcl",
+    "panasonic",
+    "vizio",
+    "beamer",
+    "fernseher",
+    "android_tv",
+    "google_tv",
 )
 
 _RAW_TARGET_KEYWORDS: tuple[str, ...] = (
@@ -167,10 +181,12 @@ class AreaDevices:
     door_sensors: tuple[str, ...] = ()
     excluded_lights: tuple[str, ...] = ()
     no_night_lights: tuple[str, ...] = ()
+    tv_off_lights: tuple[str, ...] = ()
     only_moods_by_light: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     blocked_moods_by_light: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     suppressed_occupancy_sensors: tuple[str, ...] = ()
     light_reasons: Mapping[str, str] = field(default_factory=dict)
+    area_night_lock: bool = False
 
     @property
     def all_lights(self) -> tuple[str, ...]:
@@ -667,6 +683,8 @@ def discover_areas_devices(
             state = hass.states.get(entry.entity_id)
             if _get_dev_class(entry, state) in OCCUPANCY_DEVICE_CLASSES:
                 ent_tags = _resolve_entity_only_tags(entry)
+                if ent_tags & LABEL_TV_ALIASES:
+                    continue
                 routed_areas, raw_room_tokens = parse_room_tag_targets(
                     ent_tags, area_token_map
                 )
@@ -789,6 +807,13 @@ def discover_areas_devices(
             or ""
         )
 
+        if (
+            entry.domain in ("media_player", "remote", "binary_sensor")
+            and bool(tags & LABEL_TV_ALIASES)
+        ):
+            media_players.append(entry.entity_id)
+            continue
+
         if entry.domain == "binary_sensor":
             if dev_class in OCCUPANCY_DEVICE_CLASSES:
                 is_explicit_for_target = (
@@ -890,6 +915,7 @@ def discover_areas_devices(
     secondary: list[str] = []
     accent: list[str] = []
     no_night: list[str] = []
+    tv_off: list[str] = []
     only_moods_map: dict[str, tuple[str, ...]] = {}
     blocked_moods_map: dict[str, tuple[str, ...]] = {}
     reasons: dict[str, str] = {}
@@ -910,6 +936,11 @@ def discover_areas_devices(
         if area_blocks_night:
             blocked_set.add(MOOD_NIGHT)
 
+        area_blocks_tv = bool(area_tags & LABEL_NO_TV_ALIASES) and not bool(
+            tags & LABEL_ALLOW_TV_ALIASES
+        )
+        blocks_tv = bool(tags & LABEL_NO_TV_ALIASES) or area_blocks_tv
+
         reason_notes = [reason]
         if only_moods:
             only_moods_map[eid] = only_moods
@@ -920,6 +951,9 @@ def discover_areas_devices(
             if MOOD_NIGHT in blocked_set:
                 no_night.append(eid)
             reason_notes.append(f"no:{','.join(sorted_blocked)}")
+        if blocks_tv:
+            tv_off.append(eid)
+            reason_notes.append("no-tv")
 
         reasons[eid] = f"{role} ({', '.join(reason_notes)})"
         if role == "accent":
@@ -941,9 +975,15 @@ def discover_areas_devices(
                 extra.append(f"only:{','.join(only_moods_map[only_eid])}")
             if only_eid in blocked_moods_map:
                 extra.append(f"no:{','.join(blocked_moods_map[only_eid])}")
+            if only_eid in tv_off:
+                extra.append("no-tv")
             reasons[only_eid] = f"primary ({', '.join(extra)})"
 
     all_excluded = sorted(excluded | labeled_excluded_lights)
+    area_night_lock = any(
+        bool(tags & LABEL_NIGHT_LOCK_ALIASES)
+        for tags in area_tags_by_id.values()
+    )
     return AreaDevices(
         occupancy_sensors=tuple(sorted(set(occupancy))),
         illuminance_sensors=tuple(sorted(set(illuminance))),
@@ -955,10 +995,12 @@ def discover_areas_devices(
         door_sensors=tuple(sorted(set(doors))),
         excluded_lights=tuple(all_excluded),
         no_night_lights=tuple(sorted(set(no_night))),
+        tv_off_lights=tuple(sorted(set(tv_off))),
         only_moods_by_light=only_moods_map,
         blocked_moods_by_light=blocked_moods_map,
         suppressed_occupancy_sensors=tuple(sorted(set(suppressed_occupancy))),
         light_reasons=reasons,
+        area_night_lock=area_night_lock,
     )
 
 

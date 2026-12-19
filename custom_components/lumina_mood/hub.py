@@ -159,6 +159,8 @@ class HubController:
                     "occupied": r.is_occupied,
                     "automation": r.automation_enabled,
                     "lights": len(r.devices.all_lights),
+                    "night_lock": r.night_lock_enabled,
+                    "night_locked": r.is_night_locked,
                 }
                 for r in rooms
             ],
@@ -254,6 +256,8 @@ class HubController:
             restored_moods: list[str] = []
             tasks = []
             for r in rooms:
+                if r.is_night_locked:
+                    continue
                 target_mood = self._pre_night_moods.get(r.entry_id, MOOD_AUTO)
                 if target_mood == MOOD_NIGHT:
                     target_mood = MOOD_AUTO
@@ -262,11 +266,16 @@ class HubController:
             self._pre_night_moods.clear()
             if tasks:
                 await asyncio.gather(*tasks)
-            self._home_mood = (
-                restored_moods[0]
-                if restored_moods and len(set(restored_moods)) == 1
-                else MOOD_AUTO
-            )
+            if restored_moods:
+                self._home_mood = (
+                    restored_moods[0]
+                    if len(set(restored_moods)) == 1
+                    else MOOD_AUTO
+                )
+            elif any(r.mood == MOOD_NIGHT for r in rooms):
+                self._home_mood = MOOD_NIGHT
+            else:
+                self._home_mood = MOOD_AUTO
         self._notify_listeners()
 
     def _collect_extra_emergency_lights(self) -> list[str]:
@@ -366,9 +375,9 @@ class HubController:
         self._night_mode = False
         self._pre_night_moods.clear()
         self._home_mood = mood
-        rooms = self.rooms
-        if rooms:
-            await asyncio.gather(*(r.async_set_mood(mood) for r in rooms))
+        targets = [r for r in self.rooms if not r.is_night_locked]
+        if targets:
+            await asyncio.gather(*(r.async_set_mood(mood) for r in targets))
         self._notify_listeners()
 
     async def async_set_all_lights(self, turn_on: bool) -> None:
@@ -378,7 +387,9 @@ class HubController:
         rooms = self.rooms
         if rooms:
             if turn_on:
-                await asyncio.gather(*(r.async_manual_turn_on() for r in rooms))
+                targets = [r for r in rooms if not r.is_night_locked]
+                if targets:
+                    await asyncio.gather(*(r.async_manual_turn_on() for r in targets))
             else:
                 await asyncio.gather(*(r.async_manual_turn_off() for r in rooms))
         self._notify_listeners()

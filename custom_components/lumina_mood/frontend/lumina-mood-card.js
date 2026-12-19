@@ -4,7 +4,7 @@
  * Auto-discovers Lumina Mood rooms and the Central Home Controller via WebSocket.
  */
 
-const CARD_VERSION = "0.9.0";
+const CARD_VERSION = "0.10.0";
 const WS_GET_ROOMS = "lumina_mood/get_rooms";
 const DEFAULT_MOODS = [
   "auto",
@@ -71,6 +71,10 @@ const TEXT = {
     mood: "Mood",
     occupied: "Occupied",
     clear: "Clear",
+    tvOn: "TV",
+    tvOff: "TV off",
+    nightLock: "Night Lock",
+    nightLocked: "Night Lock",
     automation: "Auto",
     snooze1h: "1h",
     snooze1hTitle: "Snooze for 1 hour",
@@ -198,6 +202,10 @@ const TEXT = {
     mood: "Stimmung",
     occupied: "Präsenz",
     clear: "Frei",
+    tvOn: "TV",
+    tvOff: "TV aus",
+    nightLock: "Nachtsperre",
+    nightLocked: "Nachtsperre",
     automation: "Automatik",
     snooze1h: "1h",
     snooze1hTitle: "1 Stunde pausieren",
@@ -691,6 +699,7 @@ function discoverFromStates(hass) {
         "daylight_harvesting",
         "auto_movie",
         "door_entry",
+        "night_lock",
         "toggle_lights",
         "previous_mood",
         "snooze_one_hour",
@@ -1594,6 +1603,22 @@ class LuminaMoodCard extends HTMLElement {
             ${iconHTML("mdi:brightness-6")}
             <span>${escapeHTML(luxNum !== null ? `${luxNum} lx` : dfNum !== null ? `${dfNum}%` : "–")}</span>
           </button>
+          ${
+            meta.attrs.tv_on === true
+              ? `<button type="button" data-action="info" data-entity="${escapeHTML(e.active_sensors || e.lighting_state || "")}" class="telemetry-pill is-tv">
+                  ${iconHTML("mdi:television")}
+                  <span>${escapeHTML(t.tvOn)}</span>
+                </button>`
+              : ""
+          }
+          ${
+            meta.attrs.night_locked === true
+              ? `<button type="button" data-action="info" data-entity="${escapeHTML(e.night_lock || e.lighting_state || "")}" class="telemetry-pill is-night-lock">
+                  ${iconHTML("mdi:lock")}
+                  <span>${escapeHTML(t.nightLocked)}</span>
+                </button>`
+              : ""
+          }
         </div>
       </div>
 
@@ -1674,6 +1699,7 @@ class LuminaMoodCard extends HTMLElement {
       ["daylight_harvesting", t.daylightHarvesting, "mdi:brightness-auto"],
       ["auto_movie", t.autoMovie, "mdi:movie-open-outline"],
       ["door_entry", t.doorEntry, "mdi:door-open"],
+      ["night_lock", t.nightLock, "mdi:lock-outline"],
     ].filter(([key]) => !!e[key]);
 
     const tuningNumbers = [
@@ -1732,10 +1758,14 @@ class LuminaMoodCard extends HTMLElement {
                       const isOn = liveState === "on";
                       const fillPct = isOn ? (bri != null ? Math.max(8, Math.min(100, bri)) : 100) : 0;
                       const stateTxt = isOn && bri != null ? `${bri}%` : liveState;
+                      const tvBadge = item.tv_off
+                        ? `<span class="tv-off-tag ${meta.attrs.tv_on ? "is-active" : ""}">${escapeHTML(t.tvOff)}</span>`
+                        : "";
                       return `<button type="button" class="light-chip ${isOn ? "is-on" : ""}" data-action="info" data-entity="${escapeHTML(item.entity_id)}" data-light-entity="${escapeHTML(item.entity_id)}">
                         <span class="role-badge role-${roleBadge}">${roleBadge}</span>
                         <span class="light-name">${escapeHTML(item.name || item.entity_id)}</span>
                         <span class="light-state">${escapeHTML(stateTxt)}</span>
+                        ${tvBadge}
                         <i class="light-chip-bar" style="width:${fillPct}%"></i>
                       </button>`;
                     })
@@ -3048,6 +3078,21 @@ const CARD_STYLES = `
     color: var(--pos-text);
     font-weight: 650;
   }
+  .telemetry-pill.is-tv {
+    background: color-mix(in srgb, var(--indigo) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--indigo) 38%, var(--line));
+    color: var(--indigo);
+    font-weight: 650;
+  }
+  .telemetry-pill.is-night-lock {
+    background: color-mix(in srgb, #6366f1 14%, var(--surface));
+    border-color: color-mix(in srgb, #6366f1 40%, var(--line));
+    color: #4f46e5;
+    font-weight: 650;
+  }
+  :host([data-theme="dark"]) .telemetry-pill.is-night-lock {
+    color: #a5b4fc;
+  }
   .occ-dot {
     width: 7px;
     height: 7px;
@@ -3254,6 +3299,21 @@ const CARD_STYLES = `
   .role-badge.role-A { background: var(--indigo); }
   .light-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; font-weight: 550; }
   .light-state { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 600; }
+  .tv-off-tag {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--panel-inset);
+    border: 1px solid var(--line);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .tv-off-tag.is-active {
+    background: color-mix(in srgb, var(--indigo) 16%, transparent);
+    border-color: color-mix(in srgb, var(--indigo) 42%, transparent);
+    color: var(--indigo);
+  }
   .quick-actions {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));

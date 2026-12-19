@@ -67,6 +67,10 @@ When you pick one or more Areas, Lumina inspects every enabled `light.*` entity 
 | `lumina_no_<mood>` *(or `no_<mood>`)* | Forces a light **OFF** in a specific mood (e.g. `lumina_no_movie`, `lumina_no_dinner`, `lumina_no_night`) |
 | `lumina_no_night` *(or `lumina_day_only` / `no_night` / `day_only`)* | **Guaranteed OFF** during `night` mood and late-night `auto` (23:00–05:30). Works on individual lights, devices, **or an entire HA Area** (e.g. tag `Bedroom` so no bedroom lights turn on at night!) |
 | `lumina_allow_night` *(or `allow_night`)* | Opt-in escape hatch for a single gentle nightlight inside an Area tagged `lumina_no_night` |
+| `lumina_no_tv` *(or `no_tv` / `off_on_tv` / `lumina_off_on_tv` / `tv_off`)* | Forces a light **OFF anytime the room's TV is ON** (`on`, `playing`, `paused`, `buffering`, or `idle`), in **any mood** and even when Auto Movie Mode is off—preventing glare without disabling ambient lamps |
+| `lumina_allow_tv` *(or `allow_tv`)* | Opt-in escape hatch for a lamp/bias light inside an Area tagged `lumina_no_tv` |
+| `lumina_tv` *(or `tv_sensor`)* | Marks any `media_player`, `remote`, or `binary_sensor` as a room TV display trigger (useful for custom names or power sensors) |
+| `lumina_night_lock` *(or `night_lock` / `lumina_independent_night` / `independent_night` / `lumina_sleep_lock` / `sleep_lock`)* | Protects an Area (such as a bedroom) from being woken when whole-home Night Mode turns off, `Home Mood` changes, `All Lights` turns on, or broadcast `set_mood` runs—leaving the room in `night` until changed directly on the room |
 | `lumina_ignore` *(or `lumina_exclude` / `lumina_skip`)* | Excludes any **light or sensor** (e.g. a balcony door) from Lumina Mood |
 
 Labels work on individual entities, parent devices, **and entire Home Assistant Areas**, and Lumina re-syncs automatically (~2s) whenever you edit a label!
@@ -184,11 +188,12 @@ Traditional lux + weather automations turn lights on and off whenever clouds pas
 - **`auto` (Default)**: Continuous circadian curve from crisp daylight (`4000K`) through golden hour (`2700K`) to warm evening (`2350K`) and gentle midnight nightlight (`2100K`, low glare).
 - **Explicit Moods**: `day`, `focus`, `relax`, `night`, `movie`, `dinner`, `cook`, `clean`, `party`—each with distinct color temperature, brightness balance across roles, and curated gradient palettes.
 - **Capability-Aware**: Automatically uses `color_temp_kelvin` for tunable white bulbs, `rgb_color` for RGB-only bulbs, brightness-only for dimmers, plain on/off for relays, and safe gradient scene selection for Hue/Zigbee gradient strips.
-- **Auto Movie Mode**: Automatically dims to `movie` mood when a TV in the Area plays video after dusk, and restores your previous mood when paused/stopped.
+- **Auto Movie Mode & TV Glare Suppression**: Automatically dims to `movie` mood when a TV in the Area plays video—or runs live-TV/IPTV apps like **Init7 (`TV7`)**, Zattoo, Blue TV, or smart TVs reporting `on`—after dusk, and restores your previous mood when paused/stopped or back on the home screen. Tag glare-prone lights with **`lumina_no_tv`** *(or pick them under **Configure → Lights to Turn Off When TV Is On**)* to keep them strictly OFF anytime the TV is ON, regardless of mood or time of day.
 
 ### 4. Central Home Controller (Whole-Apartment Control)
 Add the **Central Home Controller** (`Lumina Home` — auto-discovered in **Settings → Devices & Services** as soon as you have a room, or via **Add Integration → Lumina Mood → Central Home Controller**):
 - **Night Mode (`switch.lumina_home_night_mode`)**: Switches your entire apartment to `night` mood in one tap (respecting bedroom/light `lumina_no_night` labels) and automatically remembers & restores each room's previous mood when turned off.
+- **Bedroom Night Lock (`switch.<room>_night_lock` or Area label `lumina_night_lock`)**: When enabled on a room that is currently in `night` mood, turning off whole-home Night Mode, changing `Home Mood`, toggling `All Lights` on, or broadcasting `lumina_mood.set_mood` leaves that room safely in `night` until you explicitly change that room's mood (e.g., via a bedside Zigbee button). Auto Movie never overrides `night` mood, and Emergency Mode still overrides Night Lock for safety.
 - **Emergency Mode (`switch.lumina_home_emergency_mode`)**: Blasts **100% brightness / 5000K pure white** on **every light in every room** (ignoring occupancy, daylight, night labels, snooze, manual override, and paused automation) — plus optional extra lights or all HA lights in Configure. Turn it off to smoothly restore normal automation.
 - **Whole-Home Controls**: `Home Mood` selector, `All Lights` switch, `All Automation` master switch, `Resume Auto (All Rooms)` button, plus live `Home Status`, `Controlled Rooms`, and `Any Room Occupied` diagnostics.
 

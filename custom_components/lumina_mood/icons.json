@@ -131,6 +131,12 @@
       "door_entry": {
         "default": "mdi:door-open"
       },
+      "night_lock": {
+        "default": "mdi:lock-outline",
+        "state": {
+          "on": "mdi:lock"
+        }
+      },
       "night_mode": {
         "default": "mdi:weather-night"
       },
