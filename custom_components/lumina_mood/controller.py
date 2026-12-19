@@ -1174,6 +1174,15 @@ class RoomController:
         if not (state_changed or brightness_changed):
             return
 
+        # Ignore delayed brightness-only reports during unoccupied cooldown fades
+        if (
+            self._room_state == STATE_COOLDOWN
+            and not self._sensor_occupied
+            and user_id is None
+            and not state_changed
+        ):
+            return
+
         self.hass.async_create_task(
             self._async_handle_manual_light_change(entity_id, new_state.state)
         )
@@ -1219,6 +1228,7 @@ class RoomController:
                 self.room_name,
                 entity_id,
             )
+            self._clear_cooldown_timer()
             self._manual_override = True
             self._manual_override_off = False
             self._room_state = STATE_MANUAL_OVERRIDE
@@ -1489,7 +1499,11 @@ class RoomController:
         self.hass.async_create_task(self._async_enter_cooldown())
 
     async def _async_enter_cooldown(self) -> None:
-        if self._sensor_occupied:
+        if (
+            self._sensor_occupied
+            or self._emergency_active
+            or not self._automation_enabled
+        ):
             return
         if self._manual_override and self._manual_override_off:
             # Room vacated -> cleanly clear manual override so next entry works!
@@ -1497,6 +1511,8 @@ class RoomController:
             self._manual_override_off = False
             self._room_state = STATE_OFF
             self._notify_listeners()
+            return
+        if not self.is_lights_active and not self._manual_override:
             return
 
         if self._cooldown_seconds <= 0:
@@ -1621,6 +1637,8 @@ class RoomController:
         target_state: str,
         transition: float = 2.5,
     ) -> None:
+        self._clear_hold_timer()
+        self._clear_cooldown_timer()
         was_on = self.is_lights_active
         lux_before = self._read_raw_lux()
         prev_brightness = (

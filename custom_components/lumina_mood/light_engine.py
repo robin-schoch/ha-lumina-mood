@@ -48,7 +48,7 @@ BRIGHTNESS_ONLY_MODES: frozenset[str] = frozenset(
 ONOFF_ONLY_MODES: frozenset[str] = frozenset({ColorMode.ONOFF, "onoff"})
 
 # How long to ignore state changes triggered by our own commands (seconds)
-OWN_COMMAND_GRACE_SECONDS = 6.0
+OWN_COMMAND_GRACE_SECONDS = 12.0
 
 
 class LightArbitrator:
@@ -113,16 +113,22 @@ class LightArbitrator:
         entity_ids: list[str] | tuple[str, ...],
         *,
         expected_state: str = "on",
+        grace_seconds: float | None = None,
     ) -> Context:
         """Create and register a tagged HA Context for an outgoing Lumina command."""
         now = time.monotonic()
         self._prune_recent(now)
+        ttl = (
+            OWN_COMMAND_GRACE_SECONDS
+            if grace_seconds is None
+            else max(OWN_COMMAND_GRACE_SECONDS, float(grace_seconds))
+        )
         ctx = Context()
-        self._recent_contexts[ctx.id] = now + OWN_COMMAND_GRACE_SECONDS
+        self._recent_contexts[ctx.id] = now + ttl
         for eid in entity_ids:
             self._recent_entity_writes[eid] = (
                 expected_state,
-                now + OWN_COMMAND_GRACE_SECONDS,
+                now + ttl,
             )
         return ctx
 
@@ -278,7 +284,12 @@ class LightEngine:
             if not to_turn_off:
                 return
 
-            ctx = self._arbitrator.create_context(to_turn_off, expected_state="off")
+            ctx = self._arbitrator.create_context(
+                to_turn_off,
+                expected_state="off",
+                grace_seconds=OWN_COMMAND_GRACE_SECONDS
+                + max(0.0, float(transition or 0.0)),
+            )
             await asyncio.gather(
                 *(
                     self._call_turn_off(light_id, transition=transition, context=ctx)
@@ -303,12 +314,18 @@ class LightEngine:
                 if self._arbitrator.release(self._owner_id, lid, force=False)
             ]
             if to_off:
-                ctx = self._arbitrator.create_context(to_off, expected_state="off")
+                off_transition = target.transition if target else 2.5
+                ctx = self._arbitrator.create_context(
+                    to_off,
+                    expected_state="off",
+                    grace_seconds=OWN_COMMAND_GRACE_SECONDS
+                    + max(0.0, float(off_transition)),
+                )
                 await asyncio.gather(
                     *(
                         self._call_turn_off(
                             lid,
-                            transition=target.transition if target else 2.5,
+                            transition=off_transition,
                             context=ctx,
                         )
                         for lid in to_off
@@ -316,7 +333,11 @@ class LightEngine:
                 )
             return
 
-        ctx = self._arbitrator.create_context(lights)
+        ctx = self._arbitrator.create_context(
+            lights,
+            grace_seconds=OWN_COMMAND_GRACE_SECONDS
+            + max(0.0, float(target.transition or 0.0)),
+        )
         await asyncio.gather(
             *(
                 self._apply_single_light(

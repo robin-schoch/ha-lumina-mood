@@ -79,6 +79,7 @@ def _install_ha_stubs() -> None:
     @dataclass
     class Context:
         id: str = field(default_factory=lambda: uuid.uuid4().hex)
+        user_id: str | None = None
 
     @dataclass
     class Event:
@@ -2363,6 +2364,131 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         await ctrl_living.async_stop()
         await ctrl_bed_label.async_stop()
         await ctrl_bed_switch.async_stop()
+
+    async def test_cooldown_delayed_zigbee_echo_and_orphaned_timers_never_relight_room(
+        self,
+    ) -> None:
+        """Delayed dimming echoes & orphaned hold timers must never loop cooldown/override."""
+        hass = FakeHass()
+        hass.area_registry.areas["living"] = FakeAreaEntry("living", "Wohnzimmer")
+        hass.entity_registry.entities = {
+            "binary_sensor.living_occ": FakeEntityEntry(
+                "binary_sensor.living_occ",
+                "binary_sensor",
+                area_id="living",
+                device_class="occupancy",
+            ),
+            "light.mountain_view": FakeEntityEntry(
+                "light.mountain_view",
+                "light",
+                area_id="living",
+                original_name="Mountain View Strip",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.living_occ", "on", fire=False)
+        hass.states.set(
+            "light.mountain_view",
+            "off",
+            {"supported_color_modes": ["color_temp"]},
+            fire=False,
+        )
+
+        arb = LightArbitrator()
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry("e_living_loop", "Wohnzimmer", {CONF_AREA_ID: "living"}),
+            arb,
+        )
+        await ctrl.async_start()
+        await hass.flush_tasks()
+
+        # 1. Room turns ON when occupied, then vacates -> hold expires -> enters COOLDOWN
+        hass.states.set("binary_sensor.living_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+
+        hass.states.set("binary_sensor.living_occ", "off")
+        await hass.flush_tasks()
+        hold_cb = [fn for secs, fn in hass.pending_timers if secs == ctrl.occupancy_hold_seconds]
+        self.assertEqual(len(hold_cb), 1)
+        hold_cb[0](datetime.now(UTC))
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_COOLDOWN)
+        self.assertIsNotNone(ctrl._cooldown_timer)
+
+        # 2. Age arbitrator grace window completely, then emit a delayed Zigbee brightness-only
+        #    update (user_id=None) during unoccupied COOLDOWN -> must NOT enter manual_override!
+        arb._recent_contexts.clear()
+        arb._recent_entity_writes.clear()
+        hass.states.set(
+            "light.mountain_view",
+            "on",
+            {"supported_color_modes": ["color_temp"], "brightness": 28},
+            fire=False,
+        )
+        hass.states.set(
+            "light.mountain_view",
+            "on",
+            {"supported_color_modes": ["color_temp"], "brightness": 102},
+            context=Context(user_id=None),
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_COOLDOWN)
+        self.assertFalse(ctrl.is_manual_override)
+        self.assertIsNotNone(ctrl._cooldown_timer)
+
+        # Cooldown expires cleanly -> OFF with zero leftover timers
+        cooldown_cb = [
+            fn for secs, fn in hass.pending_timers if secs == ctrl.cooldown_seconds
+        ]
+        self.assertGreaterEqual(len(cooldown_cb), 1)
+        cooldown_cb[-1](datetime.now(UTC))
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_OFF)
+        self.assertEqual(hass.states.get("light.mountain_view").state, "off")
+        self.assertIsNone(ctrl._hold_timer)
+        self.assertIsNone(ctrl._cooldown_timer)
+
+        # 3. Real human brightness edit (user_id="human") during unoccupied COOLDOWN clears
+        #    _cooldown_timer, enters manual_override, then hold expiry -> cooldown -> OFF cleanly!
+        hass.states.set("binary_sensor.living_occ", "on")
+        await hass.flush_tasks()
+        hass.states.set("binary_sensor.living_occ", "off")
+        await hass.flush_tasks()
+        ctrl._hold_timer = None
+        await ctrl._async_enter_cooldown()
+        self.assertEqual(ctrl.room_state, STATE_COOLDOWN)
+        self.assertIsNotNone(ctrl._cooldown_timer)
+
+        arb._recent_contexts.clear()
+        arb._recent_entity_writes.clear()
+        hass.states.set(
+            "light.mountain_view",
+            "on",
+            {"supported_color_modes": ["color_temp"], "brightness": 180},
+            context=Context(user_id="human"),
+        )
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_MANUAL_OVERRIDE)
+        self.assertIsNone(ctrl._cooldown_timer)
+        self.assertIsNotNone(ctrl._hold_timer)
+
+        # Hold expires -> cooldown -> OFF
+        await ctrl._async_enter_cooldown()
+        self.assertEqual(ctrl.room_state, STATE_COOLDOWN)
+        await ctrl._async_finish_cooldown()
+        self.assertEqual(ctrl.room_state, STATE_OFF)
+        self.assertEqual(hass.states.get("light.mountain_view").state, "off")
+        self.assertIsNone(ctrl._hold_timer)
+        self.assertIsNone(ctrl._cooldown_timer)
+
+        # 4. Calling _async_enter_cooldown() when room is already OFF & unoccupied is a no-op
+        await ctrl._async_enter_cooldown()
+        self.assertEqual(ctrl.room_state, STATE_OFF)
+        self.assertEqual(hass.states.get("light.mountain_view").state, "off")
+
+        await ctrl.async_stop()
 
 
 if __name__ == "__main__":
