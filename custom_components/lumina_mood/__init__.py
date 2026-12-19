@@ -2,30 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import discovery_flow
 
 from .const import (
+    CONF_ENTRY_TYPE,
     DEFAULT_SNOOZE_MINUTES,
     DOMAIN,
+    ENTRY_TYPE_HUB,
+    HUB_UNIQUE_ID,
+    MOOD_AUTO,
+    MOOD_NIGHT,
     MOODS_LIST,
     SERVICE_RECALIBRATE,
     SERVICE_RESUME_AUTO,
+    SERVICE_SET_EMERGENCY,
     SERVICE_SET_MOOD,
+    SERVICE_SET_NIGHT_MODE,
     SERVICE_SNOOZE,
 )
 from .controller import RoomController
+from .hub import HubController
 from .light_engine import LightArbitrator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [
+ROOM_PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.NUMBER,
@@ -34,12 +44,23 @@ PLATFORMS: list[Platform] = [
     Platform.SWITCH,
 ]
 
-type LuminaConfigEntry = ConfigEntry[RoomController]
+HUB_PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
+
+PLATFORMS = ROOM_PLATFORMS
+
+type LuminaConfigEntry = ConfigEntry[RoomController | HubController]
 
 ATTR_ENTRY_ID = "entry_id"
 ATTR_DEVICE_ID = "device_id"
 ATTR_MOOD = "mood"
 ATTR_MINUTES = "minutes"
+ATTR_ENABLED = "enabled"
 
 SERVICE_TARGET_SCHEMA = {
     vol.Optional(ATTR_ENTRY_ID): cv.string,
@@ -64,6 +85,21 @@ SNOOZE_SCHEMA = vol.Schema(
 
 EMPTY_TARGET_SCHEMA = vol.Schema(SERVICE_TARGET_SCHEMA)
 
+ENABLED_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENABLED): cv.boolean,
+    }
+)
+
+ALL_SERVICES: tuple[str, ...] = (
+    SERVICE_SET_MOOD,
+    SERVICE_SNOOZE,
+    SERVICE_RESUME_AUTO,
+    SERVICE_RECALIBRATE,
+    SERVICE_SET_NIGHT_MODE,
+    SERVICE_SET_EMERGENCY,
+)
+
 
 def _get_domain_store(hass: HomeAssistant) -> dict:
     store = hass.data.setdefault(DOMAIN, {})
@@ -71,6 +107,8 @@ def _get_domain_store(hass: HomeAssistant) -> dict:
         store["arbitrator"] = LightArbitrator()
     if "controllers" not in store:
         store["controllers"] = {}
+    if "hub" not in store:
+        store["hub"] = None
     return store
 
 
@@ -116,12 +154,44 @@ def _async_register_services(hass: HomeAssistant) -> None:
             await controller.async_snooze(minutes=minutes)
 
     async def _handle_resume_auto(call: ServiceCall) -> None:
-        for controller in _resolve_target_controllers(hass, call):
+        targets = _resolve_target_controllers(hass, call)
+        hub: HubController | None = _get_domain_store(hass).get("hub")
+        if (
+            hub is not None
+            and not call.data.get(ATTR_ENTRY_ID)
+            and not call.data.get(ATTR_DEVICE_ID)
+        ):
+            await hub.async_resume_all_auto()
+            return
+        for controller in targets:
             await controller.async_resume_auto()
 
     async def _handle_recalibrate(call: ServiceCall) -> None:
         for controller in _resolve_target_controllers(hass, call):
             await controller.async_recalibrate()
+
+    async def _handle_set_night_mode(call: ServiceCall) -> None:
+        enabled = bool(call.data[ATTR_ENABLED])
+        store = _get_domain_store(hass)
+        hub: HubController | None = store.get("hub")
+        if hub is not None:
+            await hub.async_set_night_mode(enabled)
+            return
+        target_mood = MOOD_NIGHT if enabled else MOOD_AUTO
+        controllers = list(store["controllers"].values())
+        if controllers:
+            await asyncio.gather(*(c.async_set_mood(target_mood) for c in controllers))
+
+    async def _handle_set_emergency(call: ServiceCall) -> None:
+        enabled = bool(call.data[ATTR_ENABLED])
+        store = _get_domain_store(hass)
+        hub: HubController | None = store.get("hub")
+        if hub is not None:
+            await hub.async_set_emergency_mode(enabled)
+            return
+        controllers = list(store["controllers"].values())
+        if controllers:
+            await asyncio.gather(*(c.async_set_emergency(enabled) for c in controllers))
 
     hass.services.async_register(
         DOMAIN, SERVICE_SET_MOOD, _handle_set_mood, schema=SET_MOOD_SCHEMA
@@ -135,42 +205,86 @@ def _async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_RECALIBRATE, _handle_recalibrate, schema=EMPTY_TARGET_SCHEMA
     )
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_NIGHT_MODE, _handle_set_night_mode, schema=ENABLED_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_EMERGENCY, _handle_set_emergency, schema=ENABLED_SCHEMA
+    )
+
+
+def _has_hub_entry(hass: HomeAssistant) -> bool:
+    """Return True if a Central Home Controller config entry already exists."""
+    return any(
+        e.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_HUB or e.unique_id == HUB_UNIQUE_ID
+        for e in hass.config_entries.async_entries(DOMAIN)
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: LuminaConfigEntry) -> bool:
-    """Set up Lumina Mood from a config entry."""
+    """Set up Lumina Mood from a config entry (Room or Central Home Controller)."""
     store = _get_domain_store(hass)
     arbitrator: LightArbitrator = store["arbitrator"]
+
+    if entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_HUB:
+        hub = HubController(hass, entry, arbitrator)
+        await hub.async_start()
+        entry.runtime_data = hub
+        store["hub"] = hub
+        for room_ctrl in list(store["controllers"].values()):
+            hub.attach_room(room_ctrl)
+
+        _async_register_services(hass)
+        await hass.config_entries.async_forward_entry_setups(entry, HUB_PLATFORMS)
+        entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+        return True
 
     controller = RoomController(hass, entry, arbitrator)
     await controller.async_start()
 
     entry.runtime_data = controller
     store["controllers"][entry.entry_id] = controller
+    hub: HubController | None = store.get("hub")
+    if hub is not None:
+        hub.attach_room(controller)
+    elif not _has_hub_entry(hass) and not store.get("hub_discovery_triggered"):
+        store["hub_discovery_triggered"] = True
+        discovery_flow.async_create_flow(
+            hass,
+            DOMAIN,
+            context={"source": SOURCE_INTEGRATION_DISCOVERY},
+            data={},
+        )
 
     _async_register_services(hass)
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, ROOM_PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: LuminaConfigEntry) -> bool:
     """Unload a Lumina Mood config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    is_hub = entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_HUB
+    platforms = HUB_PLATFORMS if is_hub else ROOM_PLATFORMS
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if unload_ok:
-        controller: RoomController = entry.runtime_data
-        await controller.async_stop()
         store = hass.data.get(DOMAIN, {})
-        controllers = store.get("controllers", {})
-        controllers.pop(entry.entry_id, None)
-        if not controllers:
-            for service in (
-                SERVICE_SET_MOOD,
-                SERVICE_SNOOZE,
-                SERVICE_RESUME_AUTO,
-                SERVICE_RECALIBRATE,
-            ):
+        if is_hub:
+            hub: HubController = entry.runtime_data  # type: ignore[assignment]
+            await hub.async_stop()
+            if store.get("hub") is hub:
+                store["hub"] = None
+        else:
+            controller: RoomController = entry.runtime_data  # type: ignore[assignment]
+            hub_ref: HubController | None = store.get("hub")
+            if hub_ref is not None:
+                hub_ref.detach_room(entry.entry_id)
+            await controller.async_stop()
+            store.get("controllers", {}).pop(entry.entry_id, None)
+
+        if not store.get("controllers") and store.get("hub") is None:
+            for service in ALL_SERVICES:
                 if hass.services.has_service(DOMAIN, service):
                     hass.services.async_remove(DOMAIN, service)
     return unload_ok

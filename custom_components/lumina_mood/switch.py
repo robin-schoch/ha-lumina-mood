@@ -12,7 +12,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import LuminaConfigEntry
 from .controller import RoomController
-from .entity import LuminaEntity
+from .entity import LuminaEntity, LuminaHubEntity
+from .hub import HubController
 
 
 async def async_setup_entry(
@@ -21,7 +22,19 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Lumina Mood switches."""
-    controller = entry.runtime_data
+    runtime = entry.runtime_data
+    if isinstance(runtime, HubController):
+        async_add_entities(
+            [
+                HubNightModeSwitch(runtime),
+                HubEmergencyModeSwitch(runtime),
+                HubAllLightsSwitch(runtime),
+                HubAllAutomationSwitch(runtime),
+            ]
+        )
+        return
+
+    controller: RoomController = runtime
     async_add_entities(
         [
             AutomationSwitch(controller),
@@ -203,3 +216,94 @@ class DoorEntrySwitch(LuminaEntity, SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable door entry trigger."""
         await self._controller.async_set_door_entry_enabled(False)
+
+
+class HubNightModeSwitch(LuminaHubEntity, SwitchEntity, RestoreEntity):
+    """Whole-apartment Night Mode toggle (saves and restores every room's mood)."""
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize Night Mode switch."""
+        super().__init__(hub, "night_mode")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True when whole-home Night Mode is active."""
+        return self._hub.night_mode
+
+    async def async_added_to_hass(self) -> None:
+        """Restore previous Night Mode state silently on HA boot."""
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state == STATE_ON:
+            self._hub.restore_night_mode(True)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Switch every Lumina room to Night Mode."""
+        await self._hub.async_set_night_mode(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Restore every Lumina room to its pre-night mood."""
+        await self._hub.async_set_night_mode(False)
+
+
+class HubEmergencyModeSwitch(LuminaHubEntity, SwitchEntity):
+    """Turn ALL lights everywhere to 100% / 5000K white immediately."""
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize Emergency Mode switch."""
+        super().__init__(hub, "emergency_mode")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True while Emergency Mode is active."""
+        return self._hub.emergency_mode
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Activate full-brightness Emergency Mode across the entire home."""
+        await self._hub.async_set_emergency_mode(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Deactivate Emergency Mode and restore normal room lighting."""
+        await self._hub.async_set_emergency_mode(False)
+
+
+class HubAllLightsSwitch(LuminaHubEntity, SwitchEntity):
+    """Master switch to turn all Lumina room lights ON or OFF at once."""
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize All Lights switch."""
+        super().__init__(hub, "all_lights")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if any Lumina room currently has active lights."""
+        return self._hub.any_lights_active
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn on lights across all Lumina rooms."""
+        await self._hub.async_set_all_lights(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn off lights across all Lumina rooms."""
+        await self._hub.async_set_all_lights(False)
+
+
+class HubAllAutomationSwitch(LuminaHubEntity, SwitchEntity):
+    """Master switch to enable or pause automation across all Lumina rooms."""
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize All Automation switch."""
+        super().__init__(hub, "all_automation")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if any Lumina room has automation enabled."""
+        return self._hub.any_automation_enabled
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable automation across all Lumina rooms."""
+        await self._hub.async_set_all_automation(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Pause automation across all Lumina rooms."""
+        await self._hub.async_set_all_automation(False)

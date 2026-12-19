@@ -47,3 +47,19 @@ recalibrate:
       selector:
         device:
           integration: lumina_mood
+
+set_night_mode:
+  fields:
+    enabled:
+      required: true
+      default: true
+      selector:
+        boolean:
+
+set_emergency:
+  fields:
+    enabled:
+      required: true
+      default: true
+      selector:
+        boolean:

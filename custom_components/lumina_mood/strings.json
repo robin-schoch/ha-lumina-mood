@@ -1,12 +1,28 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
+        "title": "Lumina Mood Setup",
+        "description": "Add a room / open-plan zone controller, or add the Central Home Controller for whole-apartment Night Mode, Emergency Mode, and master controls.",
+        "menu_options": {
+          "room": "Add Room or Open-Plan Zone",
+          "hub": "Add Central Home Controller (Whole Home)"
+        }
+      },
+      "room": {
         "title": "Add Room or Zone to Lumina Mood",
         "description": "Pick one or more Home Assistant Areas (for example, Kitchen + Dining Room for an open-plan space) for instant zero-click setup. Lumina Mood automatically discovers and merges occupancy sensors, illuminance sensors, lights (primary, ambient, and gradient strips), TVs, and weather context.",
         "data": {
           "area_ids": "Home Assistant Area(s)",
           "name": "Custom Room / Zone Name (optional)"
+        }
+      },
+      "hub": {
+        "title": "Add Central Home Controller",
+        "description": "Creates a single whole-apartment controller that automatically links all Lumina Mood rooms—giving you one-tap Night Mode, full-brightness Emergency Mode, Whole-Home Mood, All Lights, and All Automation controls.",
+        "data": {
+          "name": "Central Controller Name"
         }
       }
     },
@@ -14,7 +30,7 @@
       "area_or_name_required": "Select at least one Home Assistant Area or enter a custom room name."
     },
     "abort": {
-      "already_configured": "This room or area combination is already configured in Lumina Mood."
+      "already_configured": "This room, area combination, or central controller is already configured in Lumina Mood."
     }
   },
   "options": {
@@ -35,6 +51,14 @@
           "media_players": "TV / Video Media Players (Auto Movie)",
           "weather_entity": "Weather Entity"
         }
+      },
+      "hub_options": {
+        "title": "Central Home Controller Options",
+        "description": "Emergency Mode automatically blasts 100% full white across every Lumina Mood room. Optionally include additional lights outside Lumina rooms.",
+        "data": {
+          "extra_emergency_lights": "Extra Lights to Turn On in Emergency Mode",
+          "emergency_all_ha_lights": "Include ALL Home Assistant Lights in Emergency Mode"
+        }
       }
     }
   },
@@ -54,6 +78,9 @@
       },
       "snoozed": {
         "name": "Snoozed"
+      },
+      "any_room_occupied": {
+        "name": "Any Room Occupied"
       }
     },
     "button": {
@@ -71,6 +98,9 @@
       },
       "recalibrate_light_offset": {
         "name": "Recalibrate Light Offset"
+      },
+      "resume_auto_all": {
+        "name": "Resume Auto (All Rooms)"
       }
     },
     "number": {
@@ -105,6 +135,21 @@
           "clean": "Clean",
           "party": "Party"
         }
+      },
+      "home_mood": {
+        "name": "Home Mood",
+        "state": {
+          "auto": "Auto (Circadian)",
+          "day": "Day",
+          "focus": "Focus",
+          "relax": "Relax",
+          "night": "Night",
+          "movie": "Movie",
+          "dinner": "Dinner",
+          "cook": "Cook",
+          "clean": "Clean",
+          "party": "Party"
+        }
       }
     },
     "sensor": {
@@ -116,7 +161,8 @@
           "cooldown": "Cooldown",
           "suppressed_daylight": "Suppressed (Daylight)",
           "manual_override": "Manual Override",
-          "snoozed": "Snoozed"
+          "snoozed": "Snoozed",
+          "emergency": "Emergency"
         }
       },
       "natural_lux": {
@@ -145,6 +191,18 @@
       },
       "illuminance_sensors": {
         "name": "Illuminance Sensors"
+      },
+      "home_status": {
+        "name": "Home Status",
+        "state": {
+          "normal": "Normal",
+          "night": "Night Mode",
+          "emergency": "Emergency",
+          "paused": "Paused"
+        }
+      },
+      "controlled_rooms": {
+        "name": "Controlled Rooms"
       }
     },
     "switch": {
@@ -165,6 +223,18 @@
       },
       "door_entry": {
         "name": "Door Entry Trigger"
+      },
+      "night_mode": {
+        "name": "Night Mode"
+      },
+      "emergency_mode": {
+        "name": "Emergency Mode"
+      },
+      "all_lights": {
+        "name": "All Lights"
+      },
+      "all_automation": {
+        "name": "All Automation"
       }
     }
   },
@@ -199,7 +269,7 @@
     },
     "resume_auto": {
       "name": "Resume automatic lighting",
-      "description": "Clear any manual override or snooze and immediately resume automatic lighting.",
+      "description": "Clear any emergency, manual override, or snooze and immediately resume automatic lighting.",
       "fields": {
         "device_id": {
           "name": "Room device",
@@ -214,6 +284,26 @@
         "device_id": {
           "name": "Room device",
           "description": "Optional Lumina Mood room device. Omit to recalibrate all rooms."
+        }
+      }
+    },
+    "set_night_mode": {
+      "name": "Set whole-home Night Mode",
+      "description": "Enable or disable Night Mode across the entire home (remembers and restores each room's previous mood).",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Turn whole-home Night Mode on or off."
+        }
+      }
+    },
+    "set_emergency": {
+      "name": "Set Emergency Mode",
+      "description": "Turn ALL lights everywhere to 100% brightness / 5000K white immediately, or deactivate and restore normal lighting.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Turn full-brightness Emergency Mode on or off."
         }
       }
     }

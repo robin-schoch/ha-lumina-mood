@@ -21,6 +21,12 @@
       },
       "snoozed": {
         "default": "mdi:sleep"
+      },
+      "any_room_occupied": {
+        "default": "mdi:home-account",
+        "state": {
+          "off": "mdi:home-outline"
+        }
       }
     },
     "button": {
@@ -38,6 +44,9 @@
       },
       "recalibrate_light_offset": {
         "default": "mdi:tune-variant"
+      },
+      "resume_auto_all": {
+        "default": "mdi:auto-fix"
       }
     },
     "number": {
@@ -60,6 +69,9 @@
     "select": {
       "mood": {
         "default": "mdi:palette-outline"
+      },
+      "home_mood": {
+        "default": "mdi:home-lightbulb-outline"
       }
     },
     "sensor": {
@@ -92,6 +104,12 @@
       },
       "illuminance_sensors": {
         "default": "mdi:brightness-5"
+      },
+      "home_status": {
+        "default": "mdi:home-lightning-bolt-outline"
+      },
+      "controlled_rooms": {
+        "default": "mdi:floor-plan"
       }
     },
     "switch": {
@@ -112,6 +130,18 @@
       },
       "door_entry": {
         "default": "mdi:door-open"
+      },
+      "night_mode": {
+        "default": "mdi:weather-night"
+      },
+      "emergency_mode": {
+        "default": "mdi:alarm-light-outline"
+      },
+      "all_lights": {
+        "default": "mdi:lightbulb-group"
+      },
+      "all_automation": {
+        "default": "mdi:home-automation"
       }
     }
   },
@@ -127,6 +157,12 @@
     },
     "recalibrate": {
       "service": "mdi:tune-variant"
+    },
+    "set_night_mode": {
+      "service": "mdi:weather-night"
+    },
+    "set_emergency": {
+      "service": "mdi:alarm-light-outline"
     }
   }
 }

@@ -24,7 +24,10 @@ from .const import (
     CONF_AREA_IDS,
     CONF_AUTO_DISCOVER,
     CONF_DOOR_SENSORS,
+    CONF_EMERGENCY_ALL_HA_LIGHTS,
+    CONF_ENTRY_TYPE,
     CONF_EXCLUDED_LIGHTS,
+    CONF_EXTRA_EMERGENCY_LIGHTS,
     CONF_ILLUMINANCE_SENSORS,
     CONF_MEDIA_PLAYERS,
     CONF_NAME,
@@ -32,7 +35,11 @@ from .const import (
     CONF_PRIMARY_LIGHTS,
     CONF_SECONDARY_LIGHTS,
     CONF_WEATHER_ENTITY,
+    DEFAULT_HUB_NAME,
     DOMAIN,
+    ENTRY_TYPE_HUB,
+    ENTRY_TYPE_ROOM,
+    HUB_UNIQUE_ID,
 )
 from .discovery import (
     discover_areas_devices,
@@ -42,14 +49,32 @@ from .discovery import (
 
 
 class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Single-step zero-click setup: pick one or more Home Assistant Areas and you are done."""
+    """Zero-click setup for Rooms / Open-Plan Zones and the Central Home Controller."""
 
     VERSION = 1
+
+    def _hub_already_configured(self) -> bool:
+        """Return True if the Central Home Controller entry already exists."""
+        return any(
+            e.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_HUB or e.unique_id == HUB_UNIQUE_ID
+            for e in self._async_current_entries()
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle the single zero-click setup step."""
+        """Show Room vs Central Home menu (or jump straight to Room once Hub exists)."""
+        if self._hub_already_configured():
+            return await self.async_step_room(user_input)
+        return self.async_show_menu(
+            step_id="user",
+            menu_options=["room", "hub"],
+        )
+
+    async def async_step_room(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Single-step zero-click Room / Open-Plan Zone setup."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -73,6 +98,7 @@ class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=room_name,
                     data={
+                        CONF_ENTRY_TYPE: ENTRY_TYPE_ROOM,
                         CONF_AREA_IDS: area_ids,
                         CONF_NAME: room_name,
                         CONF_AUTO_DISCOVER: bool(area_ids),
@@ -89,10 +115,46 @@ class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
         return self.async_show_form(
-            step_id="user",
+            step_id="room",
             data_schema=schema,
             errors=errors,
         )
+
+    async def async_step_hub(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """One-click Central Home Controller setup for whole-home Night & Emergency modes."""
+        await self.async_set_unique_id(HUB_UNIQUE_ID)
+        self._abort_if_unique_id_configured()
+
+        if user_input is not None:
+            hub_name = (user_input.get(CONF_NAME) or "").strip() or DEFAULT_HUB_NAME
+            return self.async_create_entry(
+                title=hub_name,
+                data={
+                    CONF_ENTRY_TYPE: ENTRY_TYPE_HUB,
+                    CONF_NAME: hub_name,
+                },
+            )
+
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_NAME,
+                    default=DEFAULT_HUB_NAME,
+                ): selector.TextSelector(),
+            }
+        )
+        return self.async_show_form(step_id="hub", data_schema=schema)
+
+    async def async_step_integration_discovery(
+        self, discovery_info: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Auto-discovered 1-click prompt to enable the Central Home Controller."""
+        await self.async_set_unique_id(HUB_UNIQUE_ID)
+        self._abort_if_unique_id_configured()
+        self.context["title_placeholders"] = {"name": DEFAULT_HUB_NAME}
+        return await self.async_step_hub()
 
     @staticmethod
     @callback
@@ -102,9 +164,47 @@ class LuminaMoodConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class LuminaMoodOptionsFlow(OptionsFlow):
-    """Optional power-user customization of discovered areas, sensors, and light roles."""
+    """Optional power-user customization for Rooms or the Central Home Controller."""
 
     async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Route to Hub or Room options."""
+        if self.config_entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_HUB:
+            return await self._async_step_hub_options(user_input)
+        return await self._async_step_room_options(user_input)
+
+    async def _async_step_hub_options(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Optional Emergency Mode light settings for the Central Home Controller."""
+        current = {**self.config_entry.data, **self.config_entry.options}
+        if user_input is not None:
+            return self.async_create_entry(title="", data=dict(user_input))
+
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_EXTRA_EMERGENCY_LIGHTS,
+                    default=list(current.get(CONF_EXTRA_EMERGENCY_LIGHTS) or ()),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=LIGHT_DOMAIN, multiple=True)
+                ),
+                vol.Optional(
+                    CONF_EMERGENCY_ALL_HA_LIGHTS,
+                    default=bool(current.get(CONF_EMERGENCY_ALL_HA_LIGHTS, False)),
+                ): selector.BooleanSelector(),
+            }
+        )
+        return self.async_show_form(step_id="hub_options", data_schema=schema)
+
+    async def async_step_hub_options(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle Hub options form submission."""
+        return await self._async_step_hub_options(user_input)
+
+    async def _async_step_room_options(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Allow optional overrides without ever requiring manual configuration."""

@@ -95,10 +95,16 @@ def _install_ha_stubs() -> None:
     # homeassistant.helpers.config_validation
     cv = _mod("homeassistant.helpers.config_validation")
     cv.string = str
+    cv.boolean = bool
+
+    # homeassistant.helpers.discovery_flow
+    df = _mod("homeassistant.helpers.discovery_flow")
+    df.async_create_flow = lambda *args, **kwargs: None
 
     # homeassistant.config_entries
     ce = _mod("homeassistant.config_entries")
     ce.ConfigEntry = Any
+    ce.SOURCE_INTEGRATION_DISCOVERY = "integration_discovery"
 
     # homeassistant.util.dt
     dt = _mod("homeassistant.util.dt")
@@ -203,7 +209,14 @@ from homeassistant.core import Context, Event
 from custom_components.lumina_mood.const import (
     CONF_AREA_ID,
     CONF_AREA_IDS,
+    CONF_ENTRY_TYPE,
+    CONF_EXTRA_EMERGENCY_LIGHTS,
     CONF_NAME,
+    ENTRY_TYPE_HUB,
+    HUB_STATUS_EMERGENCY,
+    HUB_STATUS_NIGHT,
+    HUB_STATUS_NORMAL,
+    HUB_STATUS_PAUSED,
     MOOD_AUTO,
     MOOD_CLEAN,
     MOOD_COOK,
@@ -211,7 +224,9 @@ from custom_components.lumina_mood.const import (
     MOOD_DINNER,
     MOOD_MOVIE,
     MOOD_NIGHT,
+    MOOD_RELAX,
     STATE_COOLDOWN,
+    STATE_EMERGENCY,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
     STATE_ON,
@@ -224,6 +239,7 @@ from custom_components.lumina_mood.discovery import (
     discover_areas_devices,
     get_areas_title,
 )
+from custom_components.lumina_mood.hub import HubController
 from custom_components.lumina_mood.light_engine import (
     LightArbitrator,
     build_turn_on_payload,
@@ -338,6 +354,8 @@ class FakeServices:
             if service == "turn_on":
                 if "brightness" in service_data:
                     attrs["brightness"] = service_data["brightness"]
+                if "color_temp_kelvin" in service_data:
+                    attrs["color_temp_kelvin"] = service_data["color_temp_kelvin"]
                 self._hass.states.set(eid, "on", attrs, context=context)
             elif service == "turn_off":
                 self._hass.states.set(eid, "off", attrs, context=context)
@@ -1536,6 +1554,169 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "binary_sensor.fp2_presence_1", open_plan.suppressed_occupancy_sensors
         )
+
+    async def test_central_hub_night_mode_and_emergency_mode(self) -> None:
+        """Central Hub coordinates whole-apartment Night Mode and 100% Emergency Mode."""
+        hass = FakeHass()
+        hass.label_registry.labels = {
+            "lbl_no_night": FakeLabelEntry("lbl_no_night", "lumina_no_night"),
+            "lbl_only_cook": FakeLabelEntry("lbl_only_cook", "lumina_only_cook"),
+        }
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Kitchen")
+        hass.area_registry.areas["living"] = FakeAreaEntry("living", "Living Room")
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry(
+            "bedroom", "Bedroom", labels={"lbl_no_night"}
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.kitchen_occ": FakeEntityEntry(
+                "binary_sensor.kitchen_occ",
+                "binary_sensor",
+                area_id="kitchen",
+                device_class="occupancy",
+            ),
+            "binary_sensor.living_occ": FakeEntityEntry(
+                "binary_sensor.living_occ",
+                "binary_sensor",
+                area_id="living",
+                device_class="occupancy",
+            ),
+            "binary_sensor.bedroom_occ": FakeEntityEntry(
+                "binary_sensor.bedroom_occ",
+                "binary_sensor",
+                area_id="bedroom",
+                device_class="occupancy",
+            ),
+            "light.kitchen_ceiling": FakeEntityEntry(
+                "light.kitchen_ceiling", "light", area_id="kitchen", original_name="Ceiling"
+            ),
+            "light.kitchen_under_cabinet": FakeEntityEntry(
+                "light.kitchen_under_cabinet",
+                "light",
+                area_id="kitchen",
+                original_name="Under Cabinet",
+                labels={"lbl_only_cook"},
+            ),
+            "light.living_lamp": FakeEntityEntry(
+                "light.living_lamp", "light", area_id="living", original_name="Floor Lamp"
+            ),
+            "light.bedroom_ceiling": FakeEntityEntry(
+                "light.bedroom_ceiling", "light", area_id="bedroom", original_name="Ceiling"
+            ),
+        }
+
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -15.0}, fire=False)
+        hass.states.set("binary_sensor.kitchen_occ", "off", fire=False)
+        hass.states.set("binary_sensor.living_occ", "on", fire=False)
+        hass.states.set("binary_sensor.bedroom_occ", "off", fire=False)
+        for lid in (
+            "light.kitchen_ceiling",
+            "light.kitchen_under_cabinet",
+            "light.living_lamp",
+            "light.bedroom_ceiling",
+            "light.corridor_extra",
+        ):
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        arb = LightArbitrator()
+        ctrl_kitchen = RoomController(
+            hass, FakeConfigEntry("e_k", "Kitchen", {CONF_AREA_IDS: ["kitchen"]}), arb
+        )
+        ctrl_living = RoomController(
+            hass, FakeConfigEntry("e_l", "Living Room", {CONF_AREA_IDS: ["living"]}), arb
+        )
+        ctrl_bed = RoomController(
+            hass, FakeConfigEntry("e_b", "Bedroom", {CONF_AREA_IDS: ["bedroom"]}), arb
+        )
+        hub = HubController(
+            hass,
+            FakeConfigEntry(
+                "e_hub",
+                "Lumina Home",
+                {CONF_ENTRY_TYPE: ENTRY_TYPE_HUB, CONF_NAME: "Lumina Home"},
+                options={CONF_EXTRA_EMERGENCY_LIGHTS: ["light.corridor_extra"]},
+            ),
+            arb,
+        )
+
+        await ctrl_kitchen.async_start()
+        await ctrl_living.async_start()
+        await ctrl_bed.async_start()
+        await hub.async_start()
+        hub.attach_room(ctrl_kitchen)
+        hub.attach_room(ctrl_living)
+        hub.attach_room(ctrl_bed)
+
+        # Living Room is occupied and set to Relax; Kitchen & Bedroom are unoccupied in Auto
+        await ctrl_living.async_set_mood(MOOD_RELAX)
+        await ctrl_living.async_manual_turn_on()
+        self.assertEqual(hub.home_status, HUB_STATUS_NORMAL)
+        self.assertTrue(hub.any_room_occupied)
+
+        # 1. Turn ON Whole-Home Night Mode -> all rooms switch to `night`
+        await hub.async_set_night_mode(True)
+        self.assertTrue(hub.night_mode)
+        self.assertEqual(hub.home_status, HUB_STATUS_NIGHT)
+        self.assertEqual(ctrl_kitchen.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_living.mood, MOOD_NIGHT)
+        self.assertEqual(ctrl_bed.mood, MOOD_NIGHT)
+
+        # Bedroom stays OFF even on motion because Bedroom Area is tagged `lumina_no_night`
+        hass.states.set("binary_sensor.bedroom_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(hass.states.get("light.bedroom_ceiling").state, "off")
+
+        # 2. Activate EMERGENCY MODE -> EVERY light EVERYWHERE blasts to 100% / 5000K!
+        #    (even unoccupied Kitchen, `lumina_only_cook`, `lumina_no_night` Bedroom, AND extra corridor light!)
+        await hub.async_set_emergency_mode(True)
+        self.assertTrue(hub.emergency_mode)
+        self.assertEqual(hub.home_status, HUB_STATUS_EMERGENCY)
+        for ctrl in (ctrl_kitchen, ctrl_living, ctrl_bed):
+            self.assertEqual(ctrl.room_state, STATE_EMERGENCY)
+        for lid in (
+            "light.kitchen_ceiling",
+            "light.kitchen_under_cabinet",
+            "light.living_lamp",
+            "light.bedroom_ceiling",
+            "light.corridor_extra",
+        ):
+            st = hass.states.get(lid)
+            self.assertEqual(st.state, "on", f"{lid} must be ON in emergency mode")
+            self.assertEqual(st.attributes.get("brightness"), 255)
+            self.assertEqual(st.attributes.get("color_temp_kelvin"), 5000)
+
+        # 3. Deactivate EMERGENCY MODE -> cleanly restores!
+        #    - Unoccupied Kitchen & extra corridor light turn OFF
+        #    - Occupied Bedroom (in night mode + `lumina_no_night`) turns OFF
+        #    - Occupied Living Room resumes Night Mode cleanly!
+        await hub.async_set_emergency_mode(False)
+        self.assertFalse(hub.emergency_mode)
+        self.assertEqual(hub.home_status, HUB_STATUS_NIGHT)
+        self.assertEqual(ctrl_kitchen.room_state, STATE_OFF)
+        self.assertEqual(hass.states.get("light.kitchen_ceiling").state, "off")
+        self.assertEqual(hass.states.get("light.kitchen_under_cabinet").state, "off")
+        self.assertEqual(hass.states.get("light.corridor_extra").state, "off")
+        self.assertEqual(hass.states.get("light.bedroom_ceiling").state, "off")
+        self.assertEqual(ctrl_living.room_state, STATE_ON)
+        self.assertEqual(hass.states.get("light.living_lamp").state, "on")
+
+        # 4. Turn OFF Night Mode -> restores each room's pre-night mood (Living=relax, others=auto)!
+        await hub.async_set_night_mode(False)
+        self.assertFalse(hub.night_mode)
+        self.assertEqual(hub.home_status, HUB_STATUS_NORMAL)
+        self.assertEqual(ctrl_living.mood, MOOD_RELAX)
+        self.assertEqual(ctrl_kitchen.mood, MOOD_AUTO)
+        self.assertEqual(ctrl_bed.mood, MOOD_AUTO)
+
+        # 5. Master All Automation toggle
+        await hub.async_set_all_automation(False)
+        self.assertEqual(hub.home_status, HUB_STATUS_PAUSED)
+        await hub.async_set_all_automation(True)
+        self.assertEqual(hub.home_status, HUB_STATUS_NORMAL)
+
+        await hub.async_stop()
+        await ctrl_kitchen.async_stop()
+        await ctrl_living.async_stop()
+        await ctrl_bed.async_stop()
 
 
 if __name__ == "__main__":

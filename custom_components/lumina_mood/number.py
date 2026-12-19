@@ -15,6 +15,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from . import LuminaConfigEntry
 from .controller import RoomController
 from .entity import LuminaEntity
+from .hub import HubController
 
 
 async def async_setup_entry(
@@ -23,7 +24,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Lumina Mood configuration numbers."""
-    controller = entry.runtime_data
+    runtime = entry.runtime_data
+    if isinstance(runtime, HubController):
+        return
+    controller: RoomController = runtime
     async_add_entities(
         [
             OccupancyHoldNumber(controller),

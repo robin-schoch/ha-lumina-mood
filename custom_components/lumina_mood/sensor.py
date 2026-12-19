@@ -15,7 +15,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import LuminaConfigEntry
 from .const import (
+    HUB_STATUS_EMERGENCY,
+    HUB_STATUS_NIGHT,
+    HUB_STATUS_NORMAL,
+    HUB_STATUS_PAUSED,
     STATE_COOLDOWN,
+    STATE_EMERGENCY,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
     STATE_ON,
@@ -23,7 +28,8 @@ from .const import (
     STATE_SUPPRESSED_DAYLIGHT,
 )
 from .controller import RoomController
-from .entity import LuminaEntity
+from .entity import LuminaEntity, LuminaHubEntity
+from .hub import HubController
 
 
 async def async_setup_entry(
@@ -32,7 +38,17 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Lumina Mood diagnostic sensors."""
-    controller = entry.runtime_data
+    runtime = entry.runtime_data
+    if isinstance(runtime, HubController):
+        async_add_entities(
+            [
+                HubStatusSensor(runtime),
+                HubRoomsSensor(runtime),
+            ]
+        )
+        return
+
+    controller: RoomController = runtime
     async_add_entities(
         [
             LightingStateSensor(controller),
@@ -88,6 +104,7 @@ class LightingStateSensor(LuminaEntity, SensorEntity):
             STATE_SUPPRESSED_DAYLIGHT,
             STATE_MANUAL_OVERRIDE,
             STATE_SNOOZED,
+            STATE_EMERGENCY,
         ]
 
     @property
@@ -483,3 +500,54 @@ class IlluminanceSensorsSensor(LuminaEntity, SensorEntity):
                 for eid in self._controller.devices.illuminance_sensors
             ]
         }
+
+
+class HubStatusSensor(LuminaHubEntity, SensorEntity):
+    """Aggregate status for the whole apartment (`normal`, `night`, `emergency`, `paused`)."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize sensor."""
+        super().__init__(hub, "home_status")
+        self._attr_options = [
+            HUB_STATUS_NORMAL,
+            HUB_STATUS_NIGHT,
+            HUB_STATUS_EMERGENCY,
+            HUB_STATUS_PAUSED,
+        ]
+
+    @property
+    def native_value(self) -> str:
+        """Return aggregate whole-home status."""
+        return self._hub.home_status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose apartment-wide diagnostic summary."""
+        return self._hub.diagnostic_attributes
+
+
+class HubRoomsSensor(LuminaHubEntity, SensorEntity):
+    """Live compact list of all controlled Lumina rooms, states, and moods."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize sensor."""
+        super().__init__(hub, "controlled_rooms")
+
+    @property
+    def native_value(self) -> str:
+        """Return compact room summary directly visible on the Hub Device Page."""
+        items = [
+            f"{room.room_name} [{room.room_state}|{room.mood}]"
+            for room in self._hub.rooms
+        ]
+        return _join_truncated(items)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose full per-room details."""
+        return self._hub.diagnostic_attributes

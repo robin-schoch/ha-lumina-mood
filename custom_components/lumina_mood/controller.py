@@ -54,6 +54,7 @@ from .const import (
     MOOD_NIGHT,
     MOODS_LIST,
     STATE_COOLDOWN,
+    STATE_EMERGENCY,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
     STATE_ON,
@@ -71,7 +72,7 @@ from .discovery import (
     normalize_area_ids,
 )
 from .light_engine import LightArbitrator, LightEngine
-from .moods import MoodProfile, resolve_mood_profile
+from .moods import EMERGENCY_PROFILE, MoodProfile, resolve_mood_profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ class RoomController:
         self._manual_override: bool = False
         self._manual_override_off: bool = False
         self._snooze_until: datetime | None = None
+        self._emergency_active: bool = False
 
         # Daylight & harvesting state
         self._daylight = DaylightEngine(self._build_daylight_config())
@@ -240,8 +242,13 @@ class RoomController:
 
     @property
     def is_lights_active(self) -> bool:
-        """Return True if room lights are currently commanded ON or in cooldown."""
-        return self._room_state in (STATE_ON, STATE_COOLDOWN)
+        """Return True if room lights are currently commanded ON, cooldown, or emergency."""
+        return self._room_state in (STATE_ON, STATE_COOLDOWN, STATE_EMERGENCY)
+
+    @property
+    def is_emergency(self) -> bool:
+        """Return True if whole-home Emergency Mode is active on this room."""
+        return self._emergency_active
 
     @property
     def is_manual_override(self) -> bool:
@@ -306,6 +313,7 @@ class RoomController:
             "pending_remaining_seconds": snap.pending_remaining_s,
             "dwell_remaining_seconds": snap.dwell_remaining_s,
             "manual_override": self._manual_override,
+            "emergency_active": self._emergency_active,
             "snoozed": self.is_snoozed,
             "snooze_until": (
                 None if self._snooze_until is None else self._snooze_until.isoformat()
@@ -748,7 +756,7 @@ class RoomController:
             self._mood = mood
         self._manual_override = False
         self._manual_override_off = False
-        if self.is_lights_active:
+        if self.is_lights_active and not self._emergency_active:
             await self._async_apply_current_lighting(
                 reroll_gradients=True, force_apply=True
             )
@@ -809,11 +817,78 @@ class RoomController:
         self._notify_listeners()
 
     async def async_resume_auto(self) -> None:
-        """Clear any manual override or snooze and immediately resume automation."""
+        """Clear any emergency, manual override, or snooze and resume automatic lighting."""
+        if self._emergency_active:
+            await self.async_set_emergency(False)
+            return
         self._clear_snooze_internal()
         self._manual_override = False
         self._manual_override_off = False
         await self._async_reconcile(reason="resume_auto")
+        self._notify_listeners()
+
+    async def async_set_emergency(self, active: bool) -> None:
+        """Activate or deactivate full-brightness Emergency Mode on this room.
+
+        When active, every managed light (primary, secondary, accent) blasts to
+        100% / 5000K white immediately—ignoring occupancy, daylight suppression,
+        night/mood labels, snooze, manual override, and paused automation.
+        When cleared, occupied rooms smoothly resume their active mood and
+        unoccupied rooms cleanly turn off.
+        """
+        if active:
+            self._emergency_active = True
+            self._clear_hold_timer()
+            self._clear_cooldown_timer()
+            if self._calibration_timer is not None:
+                self._calibration_timer()
+                self._calibration_timer = None
+            self._manual_override = False
+            self._manual_override_off = False
+            self._room_state = STATE_EMERGENCY
+
+            await self._light_engine.apply_profile(
+                EMERGENCY_PROFILE,
+                primary_lights=self.devices.primary_lights,
+                secondary_lights=self.devices.secondary_lights,
+                accent_lights=self.devices.accent_lights,
+                off_lights=(),
+                reroll_gradients=False,
+            )
+            self._last_applied_brightness_pct = 100
+            self._last_applied_kelvin = 5000
+            self._daylight.set_lights_state(
+                lights_on=True, brightness_fraction=1.0, now=time.monotonic()
+            )
+            self._fire_event(STATE_EMERGENCY)
+            self._notify_listeners()
+            return
+
+        if not self._emergency_active:
+            return
+
+        self._emergency_active = False
+        self._manual_override = False
+        self._manual_override_off = False
+        self._sensor_occupied = self._compute_any_occupancy_on()
+
+        if not self._automation_enabled:
+            await self._async_turn_off_room(force=False, target_state=STATE_OFF)
+        elif self.is_snoozed:
+            await self._async_turn_off_room(force=False, target_state=STATE_SNOOZED)
+        elif not self._sensor_occupied:
+            await self._async_turn_off_room(force=False, target_state=STATE_OFF)
+        elif self._should_suppress_for_daylight():
+            await self._async_turn_off_room(
+                force=False, target_state=STATE_SUPPRESSED_DAYLIGHT
+            )
+        else:
+            self._room_state = STATE_ON
+            await self._async_apply_current_lighting(
+                reroll_gradients=False, force_apply=True
+            )
+            self._fire_event(STATE_ON)
+
         self._notify_listeners()
 
     async def async_recalibrate(self) -> None:
@@ -849,6 +924,8 @@ class RoomController:
         self.hass.async_create_task(self._async_handle_door_entry())
 
     async def _async_handle_door_entry(self) -> None:
+        if self._emergency_active:
+            return
         if not self._automation_enabled or not self._door_entry_enabled:
             return
         if self.is_snoozed or self._manual_override:
@@ -875,7 +952,7 @@ class RoomController:
         occupied_now = self._compute_any_occupancy_on()
         self._sensor_occupied = occupied_now
 
-        if not self._automation_enabled:
+        if self._emergency_active or not self._automation_enabled:
             self._notify_listeners()
             return
 
@@ -920,7 +997,12 @@ class RoomController:
         prev_sufficient = self._daylight.snapshot.sufficient
         snap = self._evaluate_daylight(force_immediate=False)
 
-        if not self._automation_enabled or self.is_snoozed or self._manual_override:
+        if (
+            self._emergency_active
+            or not self._automation_enabled
+            or self.is_snoozed
+            or self._manual_override
+        ):
             self._notify_listeners()
             return
 
@@ -970,7 +1052,7 @@ class RoomController:
     async def _async_handle_manual_light_change(
         self, entity_id: str, new_state_str: str
     ) -> None:
-        if not self._automation_enabled:
+        if self._emergency_active or not self._automation_enabled:
             return
 
         if new_state_str == HA_STATE_OFF and self.is_lights_active:
@@ -1022,6 +1104,8 @@ class RoomController:
         self.hass.async_create_task(self._async_handle_media_change())
 
     async def _async_handle_media_change(self) -> None:
+        if self._emergency_active:
+            return
         any_tv_playing = False
         for mp_id in self.devices.media_players:
             st = self.hass.states.get(mp_id)
@@ -1061,7 +1145,12 @@ class RoomController:
         prev_sufficient = self._daylight.snapshot.sufficient
         snap = self._evaluate_daylight(force_immediate=False)
 
-        if not self._automation_enabled or self.is_snoozed or self._manual_override:
+        if (
+            self._emergency_active
+            or not self._automation_enabled
+            or self.is_snoozed
+            or self._manual_override
+        ):
             self._notify_listeners()
             return
 
@@ -1249,6 +1338,8 @@ class RoomController:
 
     async def _async_reconcile(self, *, reason: str) -> None:
         _LOGGER.debug("%s: reconciling state (%s)", self.room_name, reason)
+        if self._emergency_active:
+            return
         if not self._automation_enabled:
             return
         if self.is_snoozed:

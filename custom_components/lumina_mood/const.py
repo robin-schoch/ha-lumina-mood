@@ -5,6 +5,13 @@ from __future__ import annotations
 DOMAIN = "lumina_mood"
 
 # Config & option keys
+CONF_ENTRY_TYPE = "entry_type"
+ENTRY_TYPE_ROOM = "room"
+ENTRY_TYPE_HUB = "hub"
+HUB_UNIQUE_ID = "lumina_home_hub"
+DEFAULT_HUB_NAME = "Lumina Home"
+CONF_EXTRA_EMERGENCY_LIGHTS = "extra_emergency_lights"
+CONF_EMERGENCY_ALL_HA_LIGHTS = "emergency_all_ha_lights"
 CONF_AREA_ID = "area_id"
 CONF_AREA_IDS = "area_ids"
 CONF_NAME = "name"
@@ -73,6 +80,13 @@ STATE_COOLDOWN = "cooldown"
 STATE_SUPPRESSED_DAYLIGHT = "suppressed_daylight"
 STATE_MANUAL_OVERRIDE = "manual_override"
 STATE_SNOOZED = "snoozed"
+STATE_EMERGENCY = "emergency"
+
+# Central hub statuses
+HUB_STATUS_NORMAL = "normal"
+HUB_STATUS_NIGHT = "night"
+HUB_STATUS_EMERGENCY = "emergency"
+HUB_STATUS_PAUSED = "paused"
 
 # Default timing & daylight tuning (zero-click sane defaults)
 DEFAULT_OCCUPANCY_HOLD_SECONDS = 60
@@ -96,6 +110,8 @@ SERVICE_SET_MOOD = "set_mood"
 SERVICE_SNOOZE = "snooze"
 SERVICE_RESUME_AUTO = "resume_auto"
 SERVICE_RECALIBRATE = "recalibrate"
+SERVICE_SET_NIGHT_MODE = "set_night_mode"
+SERVICE_SET_EMERGENCY = "set_emergency"
 
 # Storage
 STORAGE_VERSION = 1

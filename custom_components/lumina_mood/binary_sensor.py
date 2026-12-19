@@ -12,7 +12,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import LuminaConfigEntry
 from .controller import RoomController
-from .entity import LuminaEntity
+from .entity import LuminaEntity, LuminaHubEntity
+from .hub import HubController
 
 
 async def async_setup_entry(
@@ -21,7 +22,12 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Lumina Mood binary sensors."""
-    controller = entry.runtime_data
+    runtime = entry.runtime_data
+    if isinstance(runtime, HubController):
+        async_add_entities([HubAnyOccupiedBinarySensor(runtime)])
+        return
+
+    controller: RoomController = runtime
     async_add_entities(
         [
             OccupiedBinarySensor(controller),
@@ -109,3 +115,19 @@ class SnoozedBinarySensor(LuminaEntity, BinarySensorEntity):
     def is_on(self) -> bool:
         """Return True if snoozed."""
         return self._controller.is_snoozed
+
+
+class HubAnyOccupiedBinarySensor(LuminaHubEntity, BinarySensorEntity):
+    """Whether any Lumina Mood room in the home is currently occupied."""
+
+    _attr_device_class = BinarySensorDeviceClass.OCCUPANCY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize binary sensor."""
+        super().__init__(hub, "any_room_occupied")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if at least one managed room is occupied."""
+        return self._hub.any_room_occupied

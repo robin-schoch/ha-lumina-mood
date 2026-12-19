@@ -10,7 +10,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import LuminaConfigEntry
 from .const import DEFAULT_SNOOZE_MINUTES
 from .controller import RoomController
-from .entity import LuminaEntity
+from .entity import LuminaEntity, LuminaHubEntity
+from .hub import HubController
 
 
 async def async_setup_entry(
@@ -19,7 +20,12 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Lumina Mood buttons."""
-    controller = entry.runtime_data
+    runtime = entry.runtime_data
+    if isinstance(runtime, HubController):
+        async_add_entities([HubResumeAutoAllButton(runtime)])
+        return
+
+    controller: RoomController = runtime
     async_add_entities(
         [
             ToggleLightsButton(controller),
@@ -91,3 +97,15 @@ class RecalibrateLightOffsetButton(LuminaEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Handle button press."""
         await self._controller.async_recalibrate()
+
+
+class HubResumeAutoAllButton(LuminaHubEntity, ButtonEntity):
+    """Clear emergency mode, manual overrides, and snoozes across every room."""
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize button."""
+        super().__init__(hub, "resume_auto_all")
+
+    async def async_press(self) -> None:
+        """Resume automatic lighting across the entire apartment."""
+        await self._hub.async_resume_all_auto()

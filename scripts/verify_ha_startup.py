@@ -264,14 +264,19 @@ async def run_integration_test(config_dir: Path) -> None:
             ent_reg.async_update_entity(eid, area_id=aid, labels=labels)
         await hass.async_block_till_done()
 
-        # 3. Run real Config Flow (zero-click multi-area setup)
-        print("  [3/7] Running real Lumina Mood Config Flow (Kitchen + Dining Room)...")
+        # 3. Run real Config Flow (menu -> room, then Central Home Controller!)
+        print("  [3/7] Running real Lumina Mood Config Flow (Room + Central Home Controller)...")
         flow_init = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}
         )
-        assert flow_init["type"] == "form", f"Unexpected flow init: {flow_init}"
-        flow_result = await hass.config_entries.flow.async_configure(
+        assert flow_init["type"] == "menu", f"Unexpected flow init: {flow_init}"
+        room_form = await hass.config_entries.flow.async_configure(
             flow_init["flow_id"],
+            user_input={"next_step_id": "room"},
+        )
+        assert room_form["type"] == "form", f"Unexpected room form: {room_form}"
+        flow_result = await hass.config_entries.flow.async_configure(
+            room_form["flow_id"],
             user_input={"area_ids": [kitchen.id, dining.id]},
         )
         assert flow_result["type"] == "create_entry", f"Config flow failed: {flow_result}"
@@ -283,6 +288,24 @@ async def run_integration_test(config_dir: Path) -> None:
 
         assert entry.state is ConfigEntryState.LOADED, (
             f"ConfigEntry did not load cleanly: {entry.state}"
+        )
+
+        # Verify Central Home Controller was auto-discovered and confirm it in 1 click!
+        disc_flows = [
+            f
+            for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+            if f["context"].get("source") == "integration_discovery"
+        ]
+        assert len(disc_flows) == 1, f"Expected 1 hub discovery flow, got {disc_flows}"
+        hub_result = await hass.config_entries.flow.async_configure(
+            disc_flows[0]["flow_id"],
+            user_input={"name": "Lumina Home"},
+        )
+        assert hub_result["type"] == "create_entry", f"Hub config flow failed: {hub_result}"
+        hub_entry = hub_result["result"]
+        await hass.async_block_till_done()
+        assert hub_entry.state is ConfigEntryState.LOADED, (
+            f"Hub ConfigEntry did not load cleanly: {hub_entry.state}"
         )
 
         # 4. Verify all entities + Managed Lights & Active Sensors auto-discovery
@@ -344,11 +367,25 @@ async def run_integration_test(config_dir: Path) -> None:
         assert sensor_by_id["sensor.kitchen_illuminance"]["state"].endswith("lx")
         assert len(as_attrs["summary"]) == 3, as_attrs["summary"]
 
-        # 5. Verify Options Flow loads cleanly against real HA Core
-        print("  [5/7] Verifying Options Flow...")
+        # 5. Verify Room & Hub Options Flows load cleanly against real HA Core
+        print("  [5/7] Verifying Room & Hub Options Flows + Hub entities...")
+        hub_entities = [
+            e for e in ent_reg.entities.values() if e.config_entry_id == hub_entry.entry_id
+        ]
+        assert len(hub_entities) == 9, (
+            f"Expected 9 Hub entities, found {len(hub_entities)}: {[e.entity_id for e in hub_entities]}"
+        )
+        hub_rooms = hass.states.get("sensor.lumina_home_controlled_rooms")
+        assert hub_rooms is not None and "Kitchen & Dining Room" in hub_rooms.state, hub_rooms
+        print(f"        Central Hub Rooms:   {hub_rooms.state}")
+
         opt_init = await hass.config_entries.options.async_init(entry.entry_id)
         assert opt_init["type"] == "form", f"Options flow failed to open: {opt_init}"
         hass.config_entries.options.async_abort(opt_init["flow_id"])
+
+        hub_opt_init = await hass.config_entries.options.async_init(hub_entry.entry_id)
+        assert hub_opt_init["type"] == "form", f"Hub Options flow failed to open: {hub_opt_init}"
+        hass.config_entries.options.async_abort(hub_opt_init["flow_id"])
 
         # 6. Regression test: 200-event registry burst must NOT stall MainThread!
         print("  [6/7] Stress-testing MainThread with 200 burst registry events + live services...")
@@ -414,10 +451,53 @@ async def run_integration_test(config_dir: Path) -> None:
         assert hass.states.get("light.dining_wall_bar").state == "on"
         assert hass.states.get("light.kitchen_printer_led").state == "off"
 
+        # Test Central Hub Night Mode & Emergency Mode live!
+        await hass.services.async_call(
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.lumina_home_night_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.lumina_home_home_status").state == "night"
+        assert hass.states.get("select.kitchen_dining_room_lumina_mood").state == "night"
+
+        await hass.services.async_call(
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.lumina_home_emergency_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.lumina_home_home_status").state == "emergency"
+        assert hass.states.get("sensor.kitchen_dining_room_lumina_lighting_state").state == "emergency"
+        # Emergency blasts primary ceiling ON too!
+        assert hass.states.get("light.kitchen_ceiling").state == "on"
+        assert hass.states.get("light.dining_table_lamp").state == "on"
+        assert hass.states.get("light.dining_wall_bar").state == "on"
+
+        await hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.lumina_home_emergency_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.lumina_home_home_status").state == "night"
+
+        await hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.lumina_home_night_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.lumina_home_home_status").state == "normal"
+
         # 7. Clean unload & shutdown
-        print("  [7/7] Unloading config entry and shutting down Home Assistant Core...")
-        unloaded = await hass.config_entries.async_unload(entry.entry_id)
-        assert unloaded, "ConfigEntry failed to unload cleanly"
+        print("  [7/7] Unloading config entries and shutting down Home Assistant Core...")
+        assert await hass.config_entries.async_unload(hub_entry.entry_id)
+        assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
 
     finally:
@@ -459,18 +539,24 @@ async def run_cold_restart_test(config_dir: Path) -> None:
         await hass.async_start()
         await hass.async_block_till_done()
         entries = hass.config_entries.async_entries(DOMAIN)
-        assert len(entries) == 1, f"Expected 1 persisted entry, found {len(entries)}"
-        assert entries[0].state is ConfigEntryState.LOADED, (
-            f"Persisted entry failed to load on cold restart: {entries[0].state}"
-        )
+        assert len(entries) == 2, f"Expected 2 persisted entries (Room + Hub), found {len(entries)}"
+        for persisted in entries:
+            assert persisted.state is ConfigEntryState.LOADED, (
+                f"Persisted entry '{persisted.title}' failed to load on cold restart: {persisted.state}"
+            )
         managed_lights = hass.states.get("sensor.kitchen_dining_room_lumina_managed_lights")
+        hub_rooms = hass.states.get("sensor.lumina_home_controlled_rooms")
         assert (
             managed_lights is not None
             and "kitchen_ceiling [P:" in managed_lights.state
         ), f"Unexpected Managed Lights state on cold restart: {managed_lights}"
+        assert (
+            hub_rooms is not None
+            and "Kitchen & Dining Room" in hub_rooms.state
+        ), f"Unexpected Hub Controlled Rooms on cold restart: {hub_rooms}"
         print(
             f"        Cold restart loaded cleanly in {time.monotonic() - t0:.2f}s "
-            f"(Managed Lights: {managed_lights.state})"
+            f"(Managed Lights: {managed_lights.state} | Hub: {hub_rooms.state})"
         )
     finally:
         await hass.async_stop()

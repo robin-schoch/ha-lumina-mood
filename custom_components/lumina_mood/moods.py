@@ -501,3 +501,28 @@ def resolve_mood_profile(
     if mood == MOOD_AUTO:
         return compute_circadian_profile(sun_elevation, local_hour)
     return STATIC_MOODS.get(mood, STATIC_MOODS[MOOD_DAY])
+
+
+EMERGENCY_PROFILE = MoodProfile(
+    name="emergency",
+    primary=LightTarget(
+        brightness_pct=100,
+        color_temp_kelvin=5000,
+        rgb_color=(255, 255, 255),
+        transition=0.5,
+    ),
+    secondary=LightTarget(
+        brightness_pct=100,
+        color_temp_kelvin=5000,
+        rgb_color=(255, 255, 255),
+        transition=0.5,
+    ),
+    accent=LightTarget(
+        brightness_pct=100,
+        color_temp_kelvin=5000,
+        rgb_color=(255, 255, 255),
+        transition=0.5,
+    ),
+    cooldown_scale=1.0,
+    allow_daylight_suppression=False,
+)

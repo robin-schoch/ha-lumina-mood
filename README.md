@@ -186,7 +186,13 @@ Traditional lux + weather automations turn lights on and off whenever clouds pas
 - **Capability-Aware**: Automatically uses `color_temp_kelvin` for tunable white bulbs, `rgb_color` for RGB-only bulbs, brightness-only for dimmers, plain on/off for relays, and safe gradient scene selection for Hue/Zigbee gradient strips.
 - **Auto Movie Mode**: Automatically dims to `movie` mood when a TV in the Area plays video after dusk, and restores your previous mood when paused/stopped.
 
-### 4. Human-First & Multi-Room Safe
+### 4. Central Home Controller (Whole-Apartment Control)
+Add the **Central Home Controller** (`Lumina Home` — auto-discovered in **Settings → Devices & Services** as soon as you have a room, or via **Add Integration → Lumina Mood → Central Home Controller**):
+- **Night Mode (`switch.lumina_home_night_mode`)**: Switches your entire apartment to `night` mood in one tap (respecting bedroom/light `lumina_no_night` labels) and automatically remembers & restores each room's previous mood when turned off.
+- **Emergency Mode (`switch.lumina_home_emergency_mode`)**: Blasts **100% brightness / 5000K pure white** on **every light in every room** (ignoring occupancy, daylight, night labels, snooze, manual override, and paused automation) — plus optional extra lights or all HA lights in Configure. Turn it off to smoothly restore normal automation.
+- **Whole-Home Controls**: `Home Mood` selector, `All Lights` switch, `All Automation` master switch, `Resume Auto (All Rooms)` button, plus live `Home Status`, `Controlled Rooms`, and `Any Room Occupied` diagnostics.
+
+### 5. Human-First & Multi-Room Safe
 - **Never Fights You**: Tracks Lumina-originated Home Assistant `Context` IDs. Flip a wall switch or adjust brightness manually and Lumina enters `Manual Override` until the room vacates (or you tap **Resume Auto**).
 - **Shared-Light Reference Counting**: Multiple rooms sharing a hallway/open-plan light coordinate through a race-free `LightArbitrator`—shared lights only turn off when the last room releases them.
 
@@ -206,6 +212,8 @@ Traditional lux + weather automations turn lights on and off whenever clouds pas
 ## Services
 
 - `lumina_mood.set_mood`: Switch a room (or all rooms) to a named mood.
+- `lumina_mood.set_night_mode`: Enable/disable whole-apartment Night Mode (remembers and restores each room's previous mood).
+- `lumina_mood.set_emergency`: Activate/deactivate full-brightness 100% / 5000K Emergency Mode across the entire home.
 - `lumina_mood.snooze`: Turn off lights and suppress automation for `minutes` (default `60`).
-- `lumina_mood.resume_auto`: Clear any manual override or snooze and immediately resume automation.
+- `lumina_mood.resume_auto`: Clear any emergency, manual override, or snooze and immediately resume automation.
 - `lumina_mood.recalibrate`: Reset the auto-learned artificial light lux offset.
