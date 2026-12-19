@@ -6,7 +6,7 @@ from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
-from .const import DOMAIN
+from .const import DOMAIN, VERSION
 from .controller import RoomController
 from .hub import HubController
 
@@ -32,7 +32,7 @@ class LuminaEntity(Entity):
             name=f"{self._controller.room_name} Lumina",
             manufacturer="Lumina Mood",
             model="Adaptive Room Lighting Controller",
-            sw_version="0.8.0",
+            sw_version=VERSION,
         )
         # Only set suggested_area for single-area rooms so HA does not auto-create
         # a synthetic Area name for multi-area open-plan spaces (e.g. "Kitchen & Dining").
@@ -85,7 +85,7 @@ class LuminaHubEntity(Entity):
             name=self._hub.hub_name,
             manufacturer="Lumina Mood",
             model="Central Home Lighting Controller",
-            sw_version="0.8.0",
+            sw_version=VERSION,
         )
 
     @property

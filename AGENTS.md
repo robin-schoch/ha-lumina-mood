@@ -13,6 +13,8 @@ Home Assistant Custom Component (`custom_components/lumina_mood/`) providing zer
 - `light_engine.py`: Race-free `LightArbitrator` (shared-light reference counting + HA Context origin tracking) and capability-aware `LightEngine`.
 - `controller.py`: `RoomController` wiring occupancy, daylight, moods, manual override detection, auto-movie, snooze, and persistent calibration storage.
 - `config_flow.py`: Single-step Area config flow + optional power-user options flow.
+- `frontend.py`: Idempotent static path, extra JS module registration, and `lumina_mood/get_rooms` WebSocket discovery API.
+- `frontend/lumina-mood-card.js`: Zero-click, dependency-free Lovelace card (`custom:lumina-mood-card`) and visual editor (`lumina-mood-card-editor`).
 - `entity.py`, `switch.py`, `select.py`, `button.py`, `number.py`, `binary_sensor.py`, `sensor.py`: HA entity platforms.
 
 ## Verification

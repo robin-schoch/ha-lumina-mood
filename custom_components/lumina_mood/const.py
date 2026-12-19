@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 DOMAIN = "lumina_mood"
+VERSION = "0.9.0"
+FRONTEND_SCRIPT_URL = f"/{DOMAIN}/lumina-mood-card.js"
+FRONTEND_SCRIPT_VERSIONED_URL = f"{FRONTEND_SCRIPT_URL}?v={VERSION}"
+WS_TYPE_GET_ROOMS = f"{DOMAIN}/get_rooms"
 
 # Config & option keys
 CONF_ENTRY_TYPE = "entry_type"

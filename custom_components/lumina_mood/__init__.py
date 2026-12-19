@@ -30,6 +30,7 @@ from .const import (
     SERVICE_SNOOZE,
 )
 from .controller import RoomController
+from .frontend import async_register_frontend
 from .hub import HubController
 from .light_engine import LightArbitrator
 
@@ -235,6 +236,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LuminaConfigEntry) -> bo
             hub.attach_room(room_ctrl)
 
         _async_register_services(hass)
+        await async_register_frontend(hass)
         await hass.config_entries.async_forward_entry_setups(entry, HUB_PLATFORMS)
         entry.async_on_unload(entry.add_update_listener(async_reload_entry))
         return True
@@ -257,6 +259,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LuminaConfigEntry) -> bo
         )
 
     _async_register_services(hass)
+    await async_register_frontend(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, ROOM_PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))

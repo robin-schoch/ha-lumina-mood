@@ -198,6 +198,46 @@ Add the **Central Home Controller** (`Lumina Home` — auto-discovered in **Sett
 
 ---
 
+## Built-In Dashboard Card (Zero-Click)
+
+Lumina Mood ships with its own Lovelace card (`custom:lumina-mood-card`) and visual editor—automatically registered with Home Assistant's frontend. **No `/local/` file copy, no manual resource URL, and no YAML entity lists required.**
+
+1. Open any dashboard → **Edit Dashboard** → **+ Add Card**.
+2. Search for **Lumina Mood** and click it. Done! All rooms and your Central Home Controller appear automatically via the `lumina_mood/get_rooms` WebSocket API.
+
+### Card Modes & Visual Editor Options
+
+- **All Rooms + Home Bar** *(default)*: Whole-home action strip (`Night Mode`, `Home Mood`, `All Lights`, `All Auto`, `Resume All`, and 2-tap `Emergency 100%`) plus responsive pastel-accented room cards with smart filter pills (`All`, `Lit`, `Occupied`, and auto-shown `Attention`).
+- **Single Room**: Compact card for one specific room (ideal inside room tabs or sidebars).
+- **Home Controls Bar Only**: Standalone whole-home Night Mode / Mood / Emergency strip.
+- **Visual Styles**: `Lumina Vivid` (default color-coded top stripe + soft pastel tint matching modern overview dashboards, with full dark mode) or `Home Assistant Native` (follows your HA theme directly).
+- **Mood Control**: Compact dropdown with live circadian Kelvin *(default)* or 1-tap mood chips.
+- **Expandable Details & Tuning Drawer**: Clickable per-light role chips (`[P]`/`[S]`/`[A]`), quick actions (`Previous`, `Snooze 1h`, `Resume`, `Recalibrate`), behavior switches, tuning numbers, and daylight diagnostics—closed by default to keep your main dashboard calm.
+
+Minimal YAML examples (all optional — `{}` works out of the box):
+
+```yaml
+# Zero-config: auto-discovers every room + Central Hub
+type: custom:lumina-mood-card
+```
+
+```yaml
+# Single room with quick mood chips
+type: custom:lumina-mood-card
+layout: room
+room: <entry_id_or_room_name>
+mood_style: chips
+```
+
+```yaml
+# Standalone whole-home bar in native HA theme
+type: custom:lumina-mood-card
+layout: hub
+style: native
+```
+
+---
+
 ## Installation
 
 ### Home Assistant Marketplace / HACS (One-Click)

@@ -51,6 +51,7 @@ def _install_ha_stubs() -> None:
 
     # homeassistant.const
     const = _mod("homeassistant.const")
+    const.EVENT_COMPONENT_LOADED = "component_loaded"
     const.EVENT_HOMEASSISTANT_STARTED = "homeassistant_started"
     const.STATE_ON = "on"
     const.STATE_OFF = "off"

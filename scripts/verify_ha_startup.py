@@ -368,7 +368,7 @@ async def run_integration_test(config_dir: Path) -> None:
         assert len(as_attrs["summary"]) == 3, as_attrs["summary"]
 
         # 5. Verify Room & Hub Options Flows load cleanly against real HA Core
-        print("  [5/7] Verifying Room & Hub Options Flows + Hub entities...")
+        print("  [5/7] Verifying Room & Hub Options Flows + Hub entities + Frontend WS API...")
         hub_entities = [
             e for e in ent_reg.entities.values() if e.config_entry_id == hub_entry.entry_id
         ]
@@ -378,6 +378,45 @@ async def run_integration_test(config_dir: Path) -> None:
         hub_rooms = hass.states.get("sensor.lumina_home_controlled_rooms")
         assert hub_rooms is not None and "Kitchen & Dining Room" in hub_rooms.state, hub_rooms
         print(f"        Central Hub Rooms:   {hub_rooms.state}")
+
+        ws_handlers = hass.data.get("websocket_api", {})
+        assert "lumina_mood/get_rooms" in ws_handlers, (
+            f"WS command lumina_mood/get_rooms missing from {sorted(ws_handlers)}"
+        )
+        from custom_components.lumina_mood.frontend import build_rooms_payload
+
+        ws_payload = build_rooms_payload(hass)
+        assert ws_payload["hub"] is not None, ws_payload
+        hub_ent_map = ws_payload["hub"]["entities"]
+        for req_key in (
+            "night_mode",
+            "emergency_mode",
+            "home_mood",
+            "all_lights",
+            "all_automation",
+            "home_status",
+            "controlled_rooms",
+        ):
+            assert req_key in hub_ent_map, f"Hub key {req_key} missing: {hub_ent_map}"
+        assert len(ws_payload["rooms"]) == 1, ws_payload
+        room_payload = ws_payload["rooms"][0]
+        assert room_payload["name"] == "Kitchen & Dining Room", room_payload
+        room_ent_map = room_payload["entities"]
+        for req_key in (
+            "lighting_state",
+            "mood",
+            "room_lights",
+            "automation",
+            "managed_lights",
+            "active_sensors",
+            "occupancy_hold",
+            "dark_threshold",
+        ):
+            assert req_key in room_ent_map, f"Room key {req_key} missing: {room_ent_map}"
+        print(
+            f"        Frontend WS Payload: 1 hub ({len(hub_ent_map)} keys), "
+            f"1 room ({len(room_ent_map)} keys)"
+        )
 
         opt_init = await hass.config_entries.options.async_init(entry.entry_id)
         assert opt_init["type"] == "form", f"Options flow failed to open: {opt_init}"
