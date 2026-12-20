@@ -430,6 +430,11 @@ class TestFrontendBackend(unittest.TestCase):
             "getStubConfig()",
             "getGridOptions()",
             "getCardSize()",
+            "sensor-chips",
+            "sensor-chip",
+            "data-sensor-entity",
+            "effective_brightness_pct",
+            "natural_lux_maintaining_daylight",
         ):
             self.assertIn(token, src)
 

@@ -1631,6 +1631,10 @@ class RoomController:
             return
 
         was_off = not self.is_lights_active
+        all_physically_off = not any(
+            (st := self.hass.states.get(lid)) is not None and st.state == HA_STATE_ON
+            for lid in self.devices.all_lights
+        )
         lux_before = self._read_raw_lux()
 
         self._room_state = STATE_ON
@@ -1641,6 +1645,7 @@ class RoomController:
 
         if (
             was_off
+            and all_physically_off
             and lux_before is not None
             and self._last_applied_effective_brightness >= 0.25
         ):
@@ -1660,6 +1665,10 @@ class RoomController:
         self._clear_hold_timer()
         self._clear_cooldown_timer()
         was_on = self.is_lights_active
+        any_physically_on = any(
+            (st := self.hass.states.get(lid)) is not None and st.state == HA_STATE_ON
+            for lid in self.devices.all_lights
+        )
         lux_before = self._read_raw_lux()
         prev_brightness = self._last_applied_effective_brightness if was_on else 0.0
 
@@ -1675,7 +1684,12 @@ class RoomController:
         )
         self._fire_event(target_state)
 
-        if was_on and lux_before is not None and prev_brightness >= 0.25:
+        if (
+            was_on
+            and any_physically_on
+            and lux_before is not None
+            and prev_brightness >= 0.25
+        ):
             self._schedule_self_illumination_measurement(
                 lux_before=lux_before,
                 brightness_before=prev_brightness,

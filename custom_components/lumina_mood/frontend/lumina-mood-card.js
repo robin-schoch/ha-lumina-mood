@@ -4,7 +4,7 @@
  * Auto-discovers Lumina Mood rooms and the Central Home Controller via WebSocket.
  */
 
-const CARD_VERSION = "0.10.2";
+const CARD_VERSION = "0.10.3";
 const WS_GET_ROOMS = "lumina_mood/get_rooms";
 const DEFAULT_MOODS = [
   "auto",
@@ -108,6 +108,12 @@ const TEXT = {
     daylightFactor: "Daylight Factor",
     decisionReason: "Decision",
     activeSensors: "Active Sensors",
+    noSensors: "No sensors discovered",
+    sensorOn: "on",
+    sensorOff: "off",
+    sensorOpen: "open",
+    sensorClosed: "closed",
+    sensorOffline: "offline",
     stateOn: "On",
     stateOff: "Off",
     stateCooldown: "Dimming…",
@@ -133,12 +139,22 @@ const TEXT = {
       natural_lux_below_bright_threshold: "Below bright threshold",
       natural_lux_below_dark_threshold: "Below dark threshold",
       natural_lux_above_bright_threshold: "Bright daylight",
+      natural_lux_maintaining_daylight: "Maintaining daylight",
       sustained_bright_daylight: "Sustained bright sun",
+      sun_below_horizon: "Sun below horizon",
+      dwell_hold_active: "On-dwell lock active",
+      pending_daylight_suppress: "Checking bright stability",
+      pending_daylight_dark: "Checking dark stability",
+      solar_weather_prior_dark: "Low sun / overcast",
+      solar_weather_prior_daylight: "Daylight (solar/weather)",
+      solar_weather_prior_bright: "Bright sun (solar/weather)",
+      solar_weather_prior_below_bright: "Below bright solar prior",
       solar_prior_dark: "Low sun elevation",
       solar_prior_bright: "Strong solar prior",
       min_on_dwell_active: "On-dwell lock active",
       weather_variability_hold: "Cloud variability hold",
       daylight_control_disabled: "Daylight control off",
+      initializing: "Initializing",
     },
     editor: {
       layout: "Layout",
@@ -239,6 +255,12 @@ const TEXT = {
     daylightFactor: "Tageslicht-Faktor",
     decisionReason: "Entscheidung",
     activeSensors: "Aktive Sensoren",
+    noSensors: "Keine Sensoren erkannt",
+    sensorOn: "an",
+    sensorOff: "aus",
+    sensorOpen: "offen",
+    sensorClosed: "zu",
+    sensorOffline: "offline",
     stateOn: "An",
     stateOff: "Aus",
     stateCooldown: "Dimmt ab…",
@@ -264,12 +286,22 @@ const TEXT = {
       natural_lux_below_bright_threshold: "Unter Hell-Schwelle",
       natural_lux_below_dark_threshold: "Unter Dunkel-Schwelle",
       natural_lux_above_bright_threshold: "Helles Tageslicht",
+      natural_lux_maintaining_daylight: "Ausreichend Tageslicht",
       sustained_bright_daylight: "Anhaltende Sonne",
+      sun_below_horizon: "Sonne unter Horizont",
+      dwell_hold_active: "Mindest-Leuchtzeit aktiv",
+      pending_daylight_suppress: "Prüft Tageslicht-Stabilität",
+      pending_daylight_dark: "Prüft Dunkelheits-Stabilität",
+      solar_weather_prior_dark: "Wenig Sonnenlicht",
+      solar_weather_prior_daylight: "Tageslicht (Sonne/Wetter)",
+      solar_weather_prior_bright: "Helles Tageslicht (Sonne)",
+      solar_weather_prior_below_bright: "Unter Sonnen-Schwelle",
       solar_prior_dark: "Niedriger Sonnenstand",
       solar_prior_bright: "Starkes Tageslicht (Sonne)",
       min_on_dwell_active: "Mindest-Leuchtzeit aktiv",
       weather_variability_hold: "Wolken-Stabilisierung",
       daylight_control_disabled: "Tageslicht deaktiviert",
+      initializing: "Initialisiert",
     },
     editor: {
       layout: "Layout",
@@ -538,6 +570,7 @@ function updateDashboardDOM(root, markup) {
       "data-filter",
       "data-mood",
       "data-light-entity",
+      "data-sensor-entity",
     ]) {
       if (node.hasAttribute(attr)) return `${attr}:${node.getAttribute(attr)}`;
     }
@@ -760,6 +793,7 @@ function buildDemoDiscovery() {
         occupied: "binary_sensor.demo_wk_occ",
         daylight_sufficient: "binary_sensor.demo_wk_day",
         managed_lights: "sensor.demo_wk_ml",
+        active_sensors: "sensor.demo_wk_as",
       },
     },
     {
@@ -813,6 +847,35 @@ function buildDemoDiscovery() {
             role: "primary",
             state: "on",
             brightness_pct: 72,
+          },
+        ],
+      },
+    },
+    "sensor.demo_wk_as": {
+      state: "1 occupancy, 1 lux, weather",
+      attributes: {
+        total: 3,
+        sensors: [
+          {
+            entity_id: "binary_sensor.demo_wk_occ",
+            name: "Wohnküche Präsenz",
+            kind: "occupancy",
+            state: "on",
+            available: true,
+          },
+          {
+            entity_id: "sensor.demo_wk_lux",
+            name: "Wohnküche Lux",
+            kind: "illuminance",
+            state: "14 lx",
+            available: true,
+          },
+          {
+            entity_id: "weather.demo_home",
+            name: "Zuhause",
+            kind: "weather",
+            state: "cloudy (85% clouds)",
+            available: true,
           },
         ],
       },
@@ -991,6 +1054,29 @@ class LuminaMoodCard extends HTMLElement {
           if (item?.entity_id) ids.add(item.entity_id);
         }
       }
+      const as = this._state(room.entities?.active_sensors);
+      const sensors = as?.attributes?.sensors;
+      if (Array.isArray(sensors)) {
+        for (const item of sensors) {
+          if (item?.entity_id) ids.add(item.entity_id);
+        }
+      }
+      const lsAttrs = this._state(room.entities?.lighting_state)?.attributes;
+      if (lsAttrs) {
+        for (const key of [
+          "occupancy_sensors",
+          "door_sensors",
+          "illuminance_sensors",
+          "media_players",
+        ]) {
+          if (Array.isArray(lsAttrs[key])) {
+            for (const eid of lsAttrs[key]) {
+              if (eid) ids.add(eid);
+            }
+          }
+        }
+        if (lsAttrs.weather_entity) ids.add(lsAttrs.weather_entity);
+      }
     }
     return [...ids];
   }
@@ -1106,12 +1192,140 @@ class LuminaMoodCard extends HTMLElement {
     return { onCount, totalCount: lights.length, lights, briSamples };
   }
 
+  _activeSensorsList(room, meta) {
+    const t = this._t();
+    const asAttrs = this._state(room.entities?.active_sensors)?.attributes || {};
+    let rawSensors = Array.isArray(asAttrs.sensors) ? asAttrs.sensors : [];
+    if (!rawSensors.length && meta?.attrs) {
+      const fallback = [];
+      for (const [key, kind] of [
+        ["occupancy_sensors", "occupancy"],
+        ["door_sensors", "door"],
+        ["illuminance_sensors", "illuminance"],
+        ["media_players", "media_player"],
+      ]) {
+        if (Array.isArray(meta.attrs[key])) {
+          for (const eid of meta.attrs[key]) {
+            if (eid) fallback.push({ entity_id: eid, kind });
+          }
+        }
+      }
+      if (meta.attrs.weather_entity) {
+        fallback.push({ entity_id: meta.attrs.weather_entity, kind: "weather" });
+      }
+      rawSensors = fallback;
+    }
+
+    const idleApps = new Set([
+      "none",
+      "home",
+      "headboard",
+      "launcher",
+      "backdrop",
+      "ambient",
+      "screensaver",
+      "screen saver",
+      "dream",
+      "settings",
+      "einstellungen",
+    ]);
+
+    return rawSensors
+      .filter((item) => !!item?.entity_id)
+      .map((item) => {
+        const entityId = item.entity_id;
+        const kind = item.kind || "occupancy";
+        const live = this._state(entityId);
+        const liveState = live?.state != null ? String(live.state) : null;
+        const fallbackState = item.state != null ? String(item.state) : "missing";
+        const rawLower = (liveState ?? fallbackState).toLowerCase();
+        const available = live
+          ? !["unavailable", "unknown", "missing"].includes(rawLower)
+          : item.available !== false &&
+            !["unavailable", "unknown", "missing"].includes(rawLower);
+        const liveApp =
+          live?.attributes?.app_name != null
+            ? String(live.attributes.app_name).trim()
+            : "";
+
+        let isActive = false;
+        if (available) {
+          if (kind === "occupancy" || kind === "door") {
+            isActive = rawLower === "on";
+          } else if (kind === "media_player") {
+            isActive =
+              ["playing", "on", "paused", "buffering"].includes(rawLower) ||
+              (rawLower === "idle" &&
+                !!liveApp &&
+                !idleApps.has(liveApp.toLowerCase()));
+          }
+        }
+
+        const icon =
+          kind === "occupancy"
+            ? isActive
+              ? "mdi:motion-sensor"
+              : "mdi:motion-sensor-off"
+            : kind === "door"
+              ? isActive
+                ? "mdi:door-open"
+                : "mdi:door-closed"
+              : kind === "illuminance"
+                ? "mdi:brightness-6"
+                : kind === "media_player"
+                  ? "mdi:television"
+                  : "mdi:weather-partly-cloudy";
+
+        let stateText;
+        if (!available) {
+          stateText = t.sensorOffline;
+        } else if (kind === "occupancy") {
+          stateText = rawLower === "on" ? t.sensorOn : t.sensorOff;
+        } else if (kind === "door") {
+          stateText = rawLower === "on" ? t.sensorOpen : t.sensorClosed;
+        } else if (kind === "illuminance") {
+          const num = liveState != null ? Number(liveState) : NaN;
+          if (Number.isFinite(num)) {
+            const unit = live?.attributes?.unit_of_measurement || "lx";
+            stateText = `${Math.round(num)} ${unit}`;
+          } else {
+            stateText = liveState ?? fallbackState;
+          }
+        } else if (kind === "media_player") {
+          stateText = liveApp && isActive ? liveApp : liveState ?? fallbackState;
+        } else if (kind === "weather") {
+          const clouds = live?.attributes?.cloud_coverage;
+          if (liveState != null && clouds != null && Number.isFinite(Number(clouds))) {
+            stateText = `${liveState} · ${Math.round(Number(clouds))}%`;
+          } else {
+            stateText = liveState ?? fallbackState;
+          }
+        } else {
+          stateText = liveState ?? fallbackState;
+        }
+
+        return {
+          entity_id: entityId,
+          name: item.name || live?.attributes?.friendly_name || entityId,
+          kind,
+          stateText,
+          isActive,
+          available,
+          icon,
+        };
+      });
+  }
+
   _roomBrightnessPct(room, meta) {
     if (!meta.lit) return 0;
     if (meta.emergency) return 100;
     if (meta.lightInfo.briSamples.length > 0) {
       const sum = meta.lightInfo.briSamples.reduce((a, b) => a + b, 0);
       return Math.max(1, Math.min(100, Math.round(sum / meta.lightInfo.briSamples.length)));
+    }
+    const eff = Number(meta.attrs.effective_brightness_pct);
+    if (Number.isFinite(eff) && eff > 0) {
+      return Math.max(1, Math.min(100, Math.round(eff)));
     }
     if (meta.cooldown) return 40;
     const hs = Number(meta.attrs.harvesting_scale);
@@ -1518,8 +1732,17 @@ class LuminaMoodCard extends HTMLElement {
         ? Math.round(Number(dfRaw))
         : null;
     const harvestScale = Number(meta.attrs.harvesting_scale);
+    const effBriPct = Number(meta.attrs.effective_brightness_pct);
+    const isOnOffFull =
+      meta.lightInfo.briSamples.length === 0 &&
+      Number.isFinite(effBriPct) &&
+      effBriPct >= 99;
     const isHarvesting =
-      meta.lit && Number.isFinite(harvestScale) && harvestScale > 0 && harvestScale < 0.99;
+      meta.lit &&
+      !isOnOffFull &&
+      Number.isFinite(harvestScale) &&
+      harvestScale > 0 &&
+      harvestScale < 0.99;
 
     const daylightBadge = meta.daylightOk
       ? { label: t.daylightOk, icon: "mdi:white-balance-sunny", cls: "is-pos" }
@@ -1693,6 +1916,7 @@ class LuminaMoodCard extends HTMLElement {
     const e = meta.e;
     const roomKey = room.entry_id;
     const { onCount, totalCount, lights } = meta.lightInfo;
+    const sensors = this._activeSensorsList(room, meta);
 
     const behaviorSwitches = [
       ["daylight_control", t.daylightControl, "mdi:weather-partly-cloudy"],
@@ -1776,6 +2000,34 @@ class LuminaMoodCard extends HTMLElement {
         </div>
 
         <div class="drawer-block">
+          <div class="drawer-label-row">
+            <span class="drawer-label">${escapeHTML(t.activeSensors)}</span>
+            ${
+              sensors.length && e.active_sensors
+                ? `<button type="button" class="summary-badge" data-action="info" data-entity="${escapeHTML(e.active_sensors)}">${sensors.length}</button>`
+                : ""
+            }
+          </div>
+          ${
+            sensors.length
+              ? `<div class="sensor-chips">
+                  ${sensors
+                    .map(
+                      (s) =>
+                        `<button type="button" class="sensor-chip kind-${escapeHTML(s.kind)} ${s.isActive ? "is-active" : ""} ${!s.available ? "is-unavail" : ""}" data-action="info" data-entity="${escapeHTML(s.entity_id)}" data-sensor-entity="${escapeHTML(s.entity_id)}" title="${escapeHTML(s.entity_id)}">
+                          <span class="sensor-kind-badge kind-${escapeHTML(s.kind)}">${iconHTML(s.icon)}</span>
+                          <span class="sensor-name">${escapeHTML(s.name)}</span>
+                          <span class="sensor-state">${escapeHTML(s.stateText)}</span>
+                          ${s.isActive ? `<i class="sensor-chip-bar"></i>` : ""}
+                        </button>`,
+                    )
+                    .join("")}
+                </div>`
+              : `<div class="drawer-empty">${escapeHTML(t.noSensors)}</div>`
+          }
+        </div>
+
+        <div class="drawer-block">
           <div class="drawer-label">${escapeHTML(t.quickActions)}</div>
           <div class="quick-actions">
             ${[
@@ -1847,8 +2099,8 @@ class LuminaMoodCard extends HTMLElement {
           <div class="diag-footer">
             <span class="diag-reason"><strong>${escapeHTML(t.decisionReason)}:</strong> ${escapeHTML(formatReason(reason, t))}</span>
             ${
-              e.active_sensors
-                ? `<button type="button" class="diag-link" data-action="info" data-entity="${escapeHTML(e.active_sensors)}">${iconHTML("mdi:radar")}<span>${escapeHTML(t.activeSensors)}</span>${iconHTML("mdi:chevron-right")}</button>`
+              e.lighting_state
+                ? `<button type="button" class="diag-link" data-action="info" data-entity="${escapeHTML(e.lighting_state)}">${iconHTML("mdi:chart-box-outline")}<span>${escapeHTML(t.diagnostics)}</span>${iconHTML("mdi:chevron-right")}</button>`
                 : ""
             }
           </div>
@@ -3314,6 +3566,78 @@ const CARD_STYLES = `
     border-color: color-mix(in srgb, var(--indigo) 42%, transparent);
     color: var(--indigo);
   }
+  .drawer-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .drawer-label-row .drawer-label { margin-bottom: 0; }
+  .sensor-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .sensor-chip {
+    position: relative;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px 7px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--control-bg);
+    font-size: 11px;
+    max-width: 100%;
+    transition: border-color 0.15s;
+  }
+  .sensor-chip:hover { border-color: var(--line-strong); }
+  .sensor-chip.is-active.kind-occupancy {
+    border-color: color-mix(in srgb, var(--google-green) 52%, var(--line));
+    background: color-mix(in srgb, var(--google-green) 11%, var(--control-bg));
+  }
+  .sensor-chip.is-active.kind-door {
+    border-color: color-mix(in srgb, #d97706 52%, var(--line));
+    background: color-mix(in srgb, #f59e0b 11%, var(--control-bg));
+  }
+  .sensor-chip.is-active.kind-media_player {
+    border-color: color-mix(in srgb, var(--indigo) 52%, var(--line));
+    background: color-mix(in srgb, var(--indigo) 11%, var(--control-bg));
+  }
+  .sensor-chip.is-unavail {
+    opacity: 0.56;
+    border-style: dashed;
+  }
+  .sensor-chip-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2.5px;
+    background: var(--google-green);
+  }
+  .sensor-chip.kind-door .sensor-chip-bar { background: #d97706; }
+  .sensor-chip.kind-media_player .sensor-chip-bar { background: var(--indigo); }
+  .sensor-kind-badge {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    color: #ffffff;
+    background: var(--google-blue);
+    flex-shrink: 0;
+  }
+  .sensor-kind-badge ha-icon { --mdc-icon-size: 11px; width: 11px; height: 11px; }
+  .sensor-kind-badge.kind-occupancy { background: var(--google-green); }
+  .sensor-kind-badge.kind-door { background: #d97706; }
+  .sensor-kind-badge.kind-illuminance { background: #ca8a04; }
+  .sensor-kind-badge.kind-media_player { background: var(--indigo); }
+  .sensor-kind-badge.kind-weather { background: var(--google-blue); }
+  .sensor-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 145px; font-weight: 550; }
+  .sensor-state { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
   .quick-actions {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -2826,6 +2826,81 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
 
             await ctrl2.async_stop()
 
+    async def test_reboot_with_lights_already_on_does_not_corrupt_calibration(
+        self,
+    ) -> None:
+        """Activating when lights are physically on must not schedule zero-delta calibration."""
+        hass = FakeHass()
+        hass.area_registry.areas["badezimmer"] = FakeAreaEntry(
+            "badezimmer", "Grosses Badezimmer"
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.bad_occ": FakeEntityEntry(
+                "binary_sensor.bad_occ",
+                "binary_sensor",
+                area_id="badezimmer",
+                device_class="occupancy",
+            ),
+            "sensor.bad_lux": FakeEntityEntry(
+                "sensor.bad_lux",
+                "sensor",
+                area_id="badezimmer",
+                device_class="illuminance",
+            ),
+            "light.eingangslicht": FakeEntityEntry(
+                "light.eingangslicht",
+                "light",
+                area_id="badezimmer",
+                original_name="Grosses Bad",
+            ),
+        }
+        hass.storage["lumina_mood_calibration_e_reboot_bad"] = {
+            "estimated_light_lux": 441.3
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -10.0}, fire=False)
+        hass.states.set("binary_sensor.bad_occ", "on", fire=False)
+        hass.states.set("sensor.bad_lux", "432.9", fire=False)
+        hass.states.set(
+            "light.eingangslicht",
+            "on",
+            {"supported_color_modes": ["onoff"]},
+            fire=False,
+        )
+
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry(
+                "e_reboot_bad", "Grosses Badezimmer", {CONF_AREA_ID: "badezimmer"}
+            ),
+            LightArbitrator(),
+        )
+        await ctrl.async_start()
+        await hass.flush_tasks()
+        self.assertAlmostEqual(ctrl.daylight_snapshot.estimated_light_lux, 441.3, places=1)
+
+        # Room activates after restart while light is already physically ON at 432.9 lx
+        hass.states.set("binary_sensor.bad_occ", "on")
+        await hass.flush_tasks()
+        self.assertEqual(ctrl.room_state, STATE_ON)
+        cal_cbs = [fn for secs, fn in hass.pending_timers if secs == 5.0]
+        self.assertEqual(cal_cbs, [])
+        self.assertAlmostEqual(ctrl.daylight_snapshot.estimated_light_lux, 441.3, places=1)
+
+        # Also verify turn-off calibration is skipped when lights are already physically OFF
+        hass.states.set(
+            "light.eingangslicht",
+            "off",
+            {"supported_color_modes": ["onoff"]},
+            fire=False,
+        )
+        hass.pending_timers.clear()
+        await ctrl._async_turn_off_room(force=False, target_state=STATE_OFF)
+        cal_cbs_off = [fn for secs, fn in hass.pending_timers if secs == 5.0]
+        self.assertEqual(cal_cbs_off, [])
+        self.assertAlmostEqual(ctrl.daylight_snapshot.estimated_light_lux, 441.3, places=1)
+
+        await ctrl.async_stop()
+
 
 if __name__ == "__main__":
     unittest.main()
