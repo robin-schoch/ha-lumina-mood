@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lumina_mood"
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 FRONTEND_SCRIPT_URL = f"/{DOMAIN}/lumina-mood-card.js"
 FRONTEND_SCRIPT_VERSIONED_URL = f"{FRONTEND_SCRIPT_URL}?v={VERSION}"
 WS_TYPE_GET_ROOMS = f"{DOMAIN}/get_rooms"

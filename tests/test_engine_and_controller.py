@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 import types
 import unittest
 import uuid
@@ -11,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -2489,6 +2491,340 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hass.states.get("light.mountain_view").state, "off")
 
         await ctrl.async_stop()
+
+    async def test_onoff_lights_never_false_suppress_daylight_or_harvest_loop(
+        self,
+    ) -> None:
+        """Non-dimmable relays must track 100% output and never trigger false daylight off."""
+        hass = FakeHass()
+        hass.area_registry.areas["badezimmer"] = FakeAreaEntry(
+            "badezimmer", "Grosses Badezimmer"
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.bad_occ": FakeEntityEntry(
+                "binary_sensor.bad_occ",
+                "binary_sensor",
+                area_id="badezimmer",
+                device_class="occupancy",
+            ),
+            "sensor.bad_lux": FakeEntityEntry(
+                "sensor.bad_lux",
+                "sensor",
+                area_id="badezimmer",
+                device_class="illuminance",
+            ),
+            "light.eingangslicht": FakeEntityEntry(
+                "light.eingangslicht",
+                "light",
+                area_id="badezimmer",
+                original_name="Grosses Bad",
+            ),
+            "light.shelly_bad": FakeEntityEntry(
+                "light.shelly_bad",
+                "light",
+                area_id="badezimmer",
+                original_name="Grosses Bad Shelly",
+            ),
+        }
+        hass.states.set("sun.sun", "above_horizon", {"elevation": 9.4}, fire=False)
+        hass.states.set(
+            "weather.forecast_home",
+            "rainy",
+            {"cloud_coverage": 94.5},
+            fire=False,
+        )
+        hass.states.set("binary_sensor.bad_occ", "off", fire=False)
+        hass.states.set("sensor.bad_lux", "14.0", fire=False)
+        hass.states.set(
+            "light.eingangslicht",
+            "off",
+            {"supported_color_modes": ["onoff"]},
+            fire=False,
+        )
+        hass.states.set(
+            "light.shelly_bad",
+            "off",
+            {"supported_color_modes": ["onoff"]},
+            fire=False,
+        )
+
+        clock = [time.monotonic()]
+        fixed_now = datetime(2026, 12, 20, 14, 30, tzinfo=UTC)
+
+        arb = LightArbitrator()
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry(
+                "e_bad_onoff", "Grosses Badezimmer", {CONF_AREA_ID: "badezimmer"}
+            ),
+            arb,
+        )
+
+        with (
+            patch(
+                "custom_components.lumina_mood.controller.time.monotonic",
+                side_effect=lambda: clock[0],
+            ),
+            patch(
+                "custom_components.lumina_mood.controller.dt_util.now",
+                return_value=fixed_now,
+            ),
+        ):
+            await ctrl.async_start()
+            await hass.flush_tasks()
+            self.assertEqual(ctrl.current_profile.name, "auto_golden")
+            self.assertTrue(ctrl.daylight_control_enabled)
+            self.assertTrue(ctrl.daylight_harvesting_enabled)
+
+            # 1. Room occupied -> both on/off lights turn ON with true 1.0 effective brightness
+            hass.states.set("binary_sensor.bad_occ", "on")
+            await hass.flush_tasks()
+            self.assertEqual(ctrl.room_state, STATE_ON)
+            self.assertEqual(hass.states.get("light.eingangslicht").state, "on")
+            self.assertEqual(hass.states.get("light.shelly_bad").state, "on")
+            self.assertEqual(ctrl._last_applied_effective_brightness, 1.0)
+            self.assertEqual(ctrl.diagnostic_attributes["effective_brightness_pct"], 100.0)
+
+            initial_turn_on_calls = [
+                c
+                for c in hass.services.calls
+                if c[0] == "light" and c[1] == "turn_on"
+            ]
+            self.assertEqual(len(initial_turn_on_calls), 2)
+
+            # 2. Sensor jumps from 14 -> 450 lx and calibration fires -> learns 436.0 lx
+            hass.states.set("sensor.bad_lux", "450.0")
+            await hass.flush_tasks()
+            cal_cbs = [fn for secs, fn in hass.pending_timers if secs == 5.0]
+            self.assertEqual(len(cal_cbs), 1)
+            cal_cbs[0](fixed_now)
+            await hass.flush_tasks()
+            self.assertAlmostEqual(ctrl.daylight_snapshot.estimated_light_lux, 436.0, places=1)
+
+            # 3. 20 minutes of periodic ticks with 450 lx: no fake daylight, no harvesting loop!
+            for _ in range(20):
+                clock[0] += 60.0
+                await ctrl._async_handle_periodic_tick()
+                await hass.flush_tasks()
+                self.assertLess(ctrl.daylight_snapshot.natural_lux, 25.0)
+                self.assertFalse(ctrl.daylight_snapshot.sufficient)
+                self.assertEqual(ctrl.room_state, STATE_ON)
+                self.assertEqual(hass.states.get("light.eingangslicht").state, "on")
+                self.assertEqual(hass.states.get("light.shelly_bad").state, "on")
+
+            turn_on_calls_after = [
+                c
+                for c in hass.services.calls
+                if c[0] == "light" and c[1] == "turn_on"
+            ]
+            self.assertEqual(len(turn_on_calls_after), 2)
+
+            # 4. Vacate -> cooldown keeps effective brightness 1.0 -> finishes cleanly to OFF
+            hass.states.set("binary_sensor.bad_occ", "off")
+            await hass.flush_tasks()
+            hold_cbs = [
+                fn for secs, fn in hass.pending_timers if secs == ctrl.occupancy_hold_seconds
+            ]
+            self.assertEqual(len(hold_cbs), 1)
+            hold_cbs[0](fixed_now)
+            await hass.flush_tasks()
+            self.assertEqual(ctrl.room_state, STATE_COOLDOWN)
+            self.assertEqual(ctrl._last_applied_effective_brightness, 1.0)
+
+            await ctrl._async_finish_cooldown()
+            await hass.flush_tasks()
+            self.assertEqual(ctrl.room_state, STATE_OFF)
+            self.assertEqual(hass.states.get("light.eingangslicht").state, "off")
+            self.assertEqual(hass.states.get("light.shelly_bad").state, "off")
+            self.assertEqual(ctrl._last_applied_effective_brightness, 0.0)
+
+            await ctrl.async_stop()
+
+    async def test_mixed_and_primary_only_effective_brightness_and_cooldown_calibration(
+        self,
+    ) -> None:
+        """Verify mixed room math, cooldown calibration brightness, and movie off-state."""
+        hass = FakeHass()
+        hass.area_registry.areas["kitchen"] = FakeAreaEntry("kitchen", "Wohnküche")
+        hass.label_registry.labels["lumina_only_cook"] = FakeLabelEntry(
+            "lumina_only_cook", "lumina_only_cook"
+        )
+        hass.entity_registry.entities = {
+            "binary_sensor.k_occ": FakeEntityEntry(
+                "binary_sensor.k_occ",
+                "binary_sensor",
+                area_id="kitchen",
+                device_class="occupancy",
+            ),
+            "sensor.k_lux": FakeEntityEntry(
+                "sensor.k_lux",
+                "sensor",
+                area_id="kitchen",
+                device_class="illuminance",
+            ),
+            "light.k_dim1": FakeEntityEntry(
+                "light.k_dim1",
+                "light",
+                area_id="kitchen",
+                original_name="Ceiling 1",
+            ),
+            "light.k_dim2": FakeEntityEntry(
+                "light.k_dim2",
+                "light",
+                area_id="kitchen",
+                original_name="Ceiling 2",
+            ),
+            "light.k_relay": FakeEntityEntry(
+                "light.k_relay",
+                "light",
+                area_id="kitchen",
+                original_name="Ceiling Relay",
+            ),
+            "light.k_cook_strip": FakeEntityEntry(
+                "light.k_cook_strip",
+                "light",
+                area_id="kitchen",
+                original_name="Counter",
+                labels={"lumina_only_cook"},
+            ),
+        }
+        hass.states.set("sun.sun", "above_horizon", {"elevation": 9.4}, fire=False)
+        hass.states.set("binary_sensor.k_occ", "on", fire=False)
+        hass.states.set("sensor.k_lux", "100.0", fire=False)
+        for dim_id in ("light.k_dim1", "light.k_dim2"):
+            hass.states.set(
+                dim_id, "off", {"supported_color_modes": ["color_temp"]}, fire=False
+            )
+        for relay_id in ("light.k_relay", "light.k_cook_strip"):
+            hass.states.set(
+                relay_id, "off", {"supported_color_modes": ["onoff"]}, fire=False
+            )
+
+        fixed_now = datetime(2026, 12, 20, 14, 30, tzinfo=UTC)
+        arb = LightArbitrator()
+        ctrl = RoomController(
+            hass,
+            FakeConfigEntry("e_mixed", "Wohnküche", {CONF_AREA_ID: "kitchen"}),
+            arb,
+        )
+        with patch(
+            "custom_components.lumina_mood.controller.dt_util.now",
+            return_value=fixed_now,
+        ):
+            await ctrl.async_start()
+            await hass.flush_tasks()
+
+            # Trigger ON in auto_golden with harvesting active (raw_lux=100 -> scale < 1.0)
+            hass.states.set("binary_sensor.k_occ", "on")
+            await hass.flush_tasks()
+            base_profile = ctrl.current_profile
+            scale = ctrl.daylight_snapshot.harvesting_scale
+            self.assertLess(scale, 1.0)
+            harvested = base_profile.with_harvesting(scale)
+            expected_mixed = (
+                2 * (harvested.primary.brightness_pct / 100.0) + 1.0 + 0.0
+            ) / 4.0
+            self.assertAlmostEqual(
+                ctrl._last_applied_effective_brightness, expected_mixed, places=4
+            )
+
+            # In MOOD_COOK all 4 lights (including on/off lumina_only_cook) are at 1.0
+            await ctrl.async_set_mood(MOOD_COOK)
+            await hass.flush_tasks()
+            self.assertAlmostEqual(ctrl._last_applied_effective_brightness, 1.0, places=4)
+            await ctrl.async_stop()
+
+        # Part B: Primary-only dimmable room cooldown calibration & MOOD_MOVIE 0.0
+        hass2 = FakeHass()
+        hass2.area_registry.areas["p_only"] = FakeAreaEntry("p_only", "Studio")
+        hass2.entity_registry.entities = {
+            "binary_sensor.p_occ": FakeEntityEntry(
+                "binary_sensor.p_occ",
+                "binary_sensor",
+                area_id="p_only",
+                device_class="occupancy",
+            ),
+            "sensor.p_lux": FakeEntityEntry(
+                "sensor.p_lux",
+                "sensor",
+                area_id="p_only",
+                device_class="illuminance",
+            ),
+            "light.p_main": FakeEntityEntry(
+                "light.p_main",
+                "light",
+                area_id="p_only",
+                original_name="Main",
+            ),
+        }
+        hass2.states.set("sun.sun", "below_horizon", {"elevation": -10.0}, fire=False)
+        hass2.states.set("binary_sensor.p_occ", "off", fire=False)
+        hass2.states.set("sensor.p_lux", "10.0", fire=False)
+        hass2.states.set(
+            "light.p_main", "off", {"supported_color_modes": ["color_temp"]}, fire=False
+        )
+
+        ctrl2 = RoomController(
+            hass2,
+            FakeConfigEntry("e_p_only", "Studio", {CONF_AREA_ID: "p_only"}),
+            LightArbitrator(),
+        )
+        with patch(
+            "custom_components.lumina_mood.controller.dt_util.now",
+            return_value=fixed_now,
+        ):
+            await ctrl2.async_start()
+            await hass2.flush_tasks()
+            hass2.states.set("binary_sensor.p_occ", "on")
+            await hass2.flush_tasks()
+            full_frac = ctrl2.current_profile.primary.brightness_pct / 100.0
+            self.assertAlmostEqual(
+                ctrl2._last_applied_effective_brightness, full_frac, places=4
+            )
+
+            # Clear any initial calibration timer
+            hass2.pending_timers.clear()
+
+            # Vacate -> enter cooldown -> effective brightness drops to cooldown fraction
+            hass2.states.set("binary_sensor.p_occ", "off")
+            await hass2.flush_tasks()
+            hass2.pending_timers.clear()
+            await ctrl2._async_enter_cooldown()
+            await hass2.flush_tasks()
+            cool_frac = (
+                ctrl2.current_profile.for_cooldown().primary.brightness_pct / 100.0
+            )
+            self.assertAlmostEqual(
+                ctrl2._last_applied_effective_brightness, cool_frac, places=4
+            )
+
+            # Turn off from cooldown -> calibration uses cool_frac, not stale full_frac!
+            hass2.states.set("sensor.p_lux", "110.0")
+            await hass2.flush_tasks()
+            hass2.pending_timers.clear()
+            await ctrl2._async_finish_cooldown()
+            await hass2.flush_tasks()
+            hass2.states.set("sensor.p_lux", "10.0")
+            await hass2.flush_tasks()
+            cal_cbs = [fn for secs, fn in hass2.pending_timers if secs == 5.0]
+            self.assertEqual(len(cal_cbs), 1)
+            cal_cbs[0](fixed_now)
+            await hass2.flush_tasks()
+            expected_full_lux = 100.0 / cool_frac
+            self.assertAlmostEqual(
+                ctrl2.daylight_snapshot.estimated_light_lux, expected_full_lux, delta=0.5
+            )
+
+            # MOOD_MOVIE keeps primary OFF -> effective brightness 0.0 & lights_on=False
+            hass2.states.set("binary_sensor.p_occ", "on")
+            await hass2.flush_tasks()
+            await ctrl2.async_set_mood(MOOD_MOVIE)
+            await hass2.flush_tasks()
+            self.assertEqual(ctrl2._last_applied_effective_brightness, 0.0)
+            self.assertEqual(ctrl2._daylight._active_brightness_fraction, 0.0)
+            self.assertIsNone(ctrl2._daylight._lights_on_since_ts)
+
+            await ctrl2.async_stop()
 
 
 if __name__ == "__main__":

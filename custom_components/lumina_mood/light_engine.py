@@ -172,6 +172,18 @@ class LightArbitrator:
             self._recent_entity_writes.pop(eid, None)
 
 
+def is_onoff_only_light(hass: HomeAssistant, light_id: str) -> bool:
+    """Return True if a light entity only supports on/off (non-dimmable)."""
+    state = hass.states.get(light_id)
+    if state is None:
+        return False
+    raw_modes = state.attributes.get(ATTR_SUPPORTED_COLOR_MODES)
+    if not raw_modes:
+        return False
+    supported_modes = {str(m) for m in raw_modes}
+    return bool(supported_modes) and supported_modes.issubset(ONOFF_ONLY_MODES)
+
+
 def build_turn_on_payload(
     hass: HomeAssistant,
     light_id: str,
@@ -189,7 +201,7 @@ def build_turn_on_payload(
             supported_modes = {str(m) for m in raw_modes}
 
     # On/off-only relay or smart plug
-    if supported_modes and supported_modes.issubset(ONOFF_ONLY_MODES):
+    if is_onoff_only_light(hass, light_id):
         return payload
 
     payload[ATTR_BRIGHTNESS] = target.brightness_255
@@ -401,16 +413,10 @@ class LightEngine:
         context: Context,
     ) -> None:
         payload: dict[str, Any] = {ATTR_ENTITY_ID: light_id}
-        state = self._hass.states.get(light_id)
-        supported_modes = (
-            {str(m) for m in (state.attributes.get(ATTR_SUPPORTED_COLOR_MODES) or ())}
-            if state
-            else set()
-        )
         if (
             transition is not None
             and transition >= 0
-            and not (supported_modes and supported_modes.issubset(ONOFF_ONLY_MODES))
+            and not is_onoff_only_light(self._hass, light_id)
         ):
             payload[ATTR_TRANSITION] = transition
 

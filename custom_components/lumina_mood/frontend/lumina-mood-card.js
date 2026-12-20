@@ -4,7 +4,7 @@
  * Auto-discovers Lumina Mood rooms and the Central Home Controller via WebSocket.
  */
 
-const CARD_VERSION = "0.10.1";
+const CARD_VERSION = "0.10.2";
 const WS_GET_ROOMS = "lumina_mood/get_rooms";
 const DEFAULT_MOODS = [
   "auto",

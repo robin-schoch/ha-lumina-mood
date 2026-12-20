@@ -73,7 +73,7 @@ from .discovery import (
     discover_best_weather_entity,
     normalize_area_ids,
 )
-from .light_engine import LightArbitrator, LightEngine
+from .light_engine import LightArbitrator, LightEngine, is_onoff_only_light
 from .moods import EMERGENCY_PROFILE, MoodProfile, resolve_mood_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -172,6 +172,7 @@ class RoomController:
         # Daylight & harvesting state
         self._daylight = DaylightEngine(self._build_daylight_config())
         self._last_applied_brightness_pct: int | None = None
+        self._last_applied_effective_brightness: float = 0.0
         self._last_harvest_apply_ts: float = 0.0
         self._last_applied_kelvin: int | None = None
         self._pending_calibration_before: tuple[float, float] | None = None
@@ -355,6 +356,9 @@ class RoomController:
             "daylight_sufficient": snap.sufficient,
             "daylight_factor_pct": round(snap.daylight_factor * 100.0, 1),
             "harvesting_scale": snap.harvesting_scale,
+            "effective_brightness_pct": round(
+                self._last_applied_effective_brightness * 100.0, 1
+            ),
             "raw_lux": snap.raw_lux,
             "natural_lux": snap.natural_lux,
             "smoothed_natural_lux": snap.smoothed_natural_lux,
@@ -985,9 +989,14 @@ class RoomController:
                 reroll_gradients=False,
             )
             self._last_applied_brightness_pct = 100
+            self._last_applied_effective_brightness = (
+                1.0 if self.devices.all_lights else 0.0
+            )
             self._last_applied_kelvin = 5000
             self._daylight.set_lights_state(
-                lights_on=True, brightness_fraction=1.0, now=time.monotonic()
+                lights_on=bool(self.devices.all_lights),
+                brightness_fraction=self._last_applied_effective_brightness,
+                now=time.monotonic(),
             )
             self._fire_event(STATE_EMERGENCY)
             self._notify_listeners()
@@ -1209,6 +1218,8 @@ class RoomController:
                 self._clear_hold_timer()
                 self._clear_cooldown_timer()
                 self._arbitrator.release_all_for_owner(self.entry_id)
+                self._last_applied_brightness_pct = None
+                self._last_applied_effective_brightness = 0.0
                 self._daylight.set_lights_state(
                     lights_on=False, brightness_fraction=0.0, now=time.monotonic()
                 )
@@ -1534,9 +1545,14 @@ class RoomController:
                 off_lights=off_lights,
                 reroll_gradients=False,
             )
+            effective_brightness = self._effective_brightness_fraction(
+                profile, primary, secondary, accent
+            )
+            self._last_applied_brightness_pct = round(effective_brightness * 100)
+            self._last_applied_effective_brightness = effective_brightness
             self._daylight.set_lights_state(
-                lights_on=True,
-                brightness_fraction=profile.mean_brightness_fraction(),
+                lights_on=effective_brightness > 0.0,
+                brightness_fraction=effective_brightness,
                 now=time.monotonic(),
             )
             self._fire_event(STATE_COOLDOWN)
@@ -1618,16 +1634,20 @@ class RoomController:
         lux_before = self._read_raw_lux()
 
         self._room_state = STATE_ON
-        profile = await self._async_apply_current_lighting(
+        await self._async_apply_current_lighting(
             reroll_gradients=was_off, force_apply=True
         )
         self._fire_event(STATE_ON)
 
-        if was_off and lux_before is not None:
+        if (
+            was_off
+            and lux_before is not None
+            and self._last_applied_effective_brightness >= 0.25
+        ):
             self._schedule_self_illumination_measurement(
                 lux_before=lux_before,
                 brightness_before=0.0,
-                brightness_after=profile.mean_brightness_fraction(),
+                brightness_after=self._last_applied_effective_brightness,
             )
 
     async def _async_turn_off_room(
@@ -1641,12 +1661,11 @@ class RoomController:
         self._clear_cooldown_timer()
         was_on = self.is_lights_active
         lux_before = self._read_raw_lux()
-        prev_brightness = (
-            (self._last_applied_brightness_pct or 0) / 100.0 if was_on else 0.0
-        )
+        prev_brightness = self._last_applied_effective_brightness if was_on else 0.0
 
         self._room_state = target_state
         self._last_applied_brightness_pct = None
+        self._last_applied_effective_brightness = 0.0
         self._last_applied_kelvin = None
         await self._light_engine.turn_off_lights(
             self.devices.all_lights, force=force, transition=transition
@@ -1663,6 +1682,43 @@ class RoomController:
                 brightness_after=0.0,
             )
 
+    def _has_dimmable_lights(self, lights: tuple[str, ...]) -> bool:
+        """Return True if at least one light in `lights` supports dimming."""
+        return any(not is_onoff_only_light(self.hass, lid) for lid in lights)
+
+    def _effective_brightness_fraction(
+        self,
+        profile: MoodProfile,
+        primary: tuple[str, ...],
+        secondary: tuple[str, ...],
+        accent: tuple[str, ...],
+    ) -> float:
+        """Compute physical brightness fraction across managed lights (0.0..1.0).
+
+        Treats active `onoff`-only relays as 1.0 (full output) and inactive/off
+        lights as 0.0 so self-illumination subtraction matches real output.
+        """
+        all_managed = self.devices.all_lights
+        if not all_managed:
+            return profile.mean_brightness_fraction()
+
+        total_output = 0.0
+        for lights, target in (
+            (primary, profile.primary),
+            (secondary, profile.secondary),
+            (accent, profile.accent),
+        ):
+            if not lights or target is None or target.is_off:
+                continue
+            target_fraction = max(0.0, min(1.0, target.brightness_pct / 100.0))
+            for lid in lights:
+                if is_onoff_only_light(self.hass, lid):
+                    total_output += 1.0
+                else:
+                    total_output += target_fraction
+
+        return total_output / len(all_managed)
+
     async def _async_apply_current_lighting(
         self,
         *,
@@ -1670,10 +1726,13 @@ class RoomController:
         force_apply: bool = False,
     ) -> MoodProfile:
         profile = self.current_profile
+        primary, secondary, accent, off_lights = self._resolve_lights_for_profile(profile)
+        has_dimmable = self._has_dimmable_lights(primary + secondary + accent)
         if self._room_state == STATE_COOLDOWN:
             profile = profile.for_cooldown()
         elif (
-            self._daylight_control_enabled
+            has_dimmable
+            and self._daylight_control_enabled
             and self._daylight_harvesting_enabled
             and profile.allow_daylight_suppression
         ):
@@ -1686,9 +1745,11 @@ class RoomController:
                 ),
             )
 
-        mean_pct = round(profile.mean_brightness_fraction() * 100)
+        effective_brightness = self._effective_brightness_fraction(
+            profile, primary, secondary, accent
+        )
+        mean_pct = round(effective_brightness * 100)
         primary_kelvin = profile.primary.color_temp_kelvin if profile.primary else None
-        primary, secondary, accent, off_lights = self._resolve_lights_for_profile(profile)
 
         await self._light_engine.apply_profile(
             profile,
@@ -1699,11 +1760,12 @@ class RoomController:
             reroll_gradients=reroll_gradients,
         )
         self._last_applied_brightness_pct = mean_pct
+        self._last_applied_effective_brightness = effective_brightness
         self._last_applied_kelvin = primary_kelvin
         self._last_harvest_apply_ts = time.monotonic()
         self._daylight.set_lights_state(
-            lights_on=bool(primary or secondary or accent),
-            brightness_fraction=profile.mean_brightness_fraction(),
+            lights_on=effective_brightness > 0.0,
+            brightness_fraction=effective_brightness,
             now=time.monotonic(),
         )
         return profile
@@ -1777,6 +1839,9 @@ class RoomController:
         profile = self.current_profile
         if self._room_state == STATE_COOLDOWN:
             return
+        primary, secondary, accent, _off = self._resolve_lights_for_profile(profile)
+        if not self._has_dimmable_lights(primary + secondary + accent):
+            return
         if (
             self._daylight_control_enabled
             and self._daylight_harvesting_enabled
@@ -1787,7 +1852,10 @@ class RoomController:
                 transition=DEFAULT_HARVEST_TRANSITION_SECONDS,
             )
 
-        target_pct = round(profile.mean_brightness_fraction() * 100)
+        target_pct = round(
+            self._effective_brightness_fraction(profile, primary, secondary, accent)
+            * 100
+        )
         target_kelvin = profile.primary.color_temp_kelvin if profile.primary else None
 
         brightness_delta = (
