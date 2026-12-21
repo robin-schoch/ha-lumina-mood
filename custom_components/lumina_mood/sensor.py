@@ -16,11 +16,13 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import LuminaConfigEntry
 from .const import (
     HUB_STATUS_EMERGENCY,
+    HUB_STATUS_FAKER,
     HUB_STATUS_NIGHT,
     HUB_STATUS_NORMAL,
     HUB_STATUS_PAUSED,
     STATE_COOLDOWN,
     STATE_EMERGENCY,
+    STATE_FAKER,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
     STATE_ON,
@@ -105,6 +107,7 @@ class LightingStateSensor(LuminaEntity, SensorEntity):
             STATE_MANUAL_OVERRIDE,
             STATE_SNOOZED,
             STATE_EMERGENCY,
+            STATE_FAKER,
         ]
 
     @property
@@ -519,6 +522,7 @@ class HubStatusSensor(LuminaHubEntity, SensorEntity):
         super().__init__(hub, "home_status")
         self._attr_options = [
             HUB_STATUS_NORMAL,
+            HUB_STATUS_FAKER,
             HUB_STATUS_NIGHT,
             HUB_STATUS_EMERGENCY,
             HUB_STATUS_PAUSED,

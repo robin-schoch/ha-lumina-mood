@@ -4,7 +4,7 @@
  * Auto-discovers Lumina Mood rooms and the Central Home Controller via WebSocket.
  */
 
-const CARD_VERSION = "0.10.3";
+const CARD_VERSION = "0.11.0";
 const WS_GET_ROOMS = "lumina_mood/get_rooms";
 const DEFAULT_MOODS = [
   "auto",
@@ -40,6 +40,7 @@ const TEXT = {
     roomsTitle: "Rooms & Moods",
     homeMeta: (lit, total, occ) => `${lit}/${total} lit · ${occ} occupied`,
     homeStatusNight: "Night Mode active",
+    homeStatusFaker: "Faker Mode active",
     homeStatusPaused: "Automation paused",
     homeStatusEmergency: "Emergency 100%",
     roomCount: (lit, total, occ, autoOn) =>
@@ -64,6 +65,10 @@ const TEXT = {
     emergencyEnd: "End Emergency",
     emergencyBanner: "Emergency Mode Active — All lights at 100% / 5000K",
     emergencyRoomBanner: "Emergency 100% active",
+    faker: "Faker",
+    fakerEnd: "End Faker",
+    fakerBanner: "Faker Mode Active — Simulating presence",
+    fakerRoomBanner: "Simulated presence active",
     manualOverrideBanner: "Manual override active",
     snoozedUntil: (time) => `Snoozed until ${time}`,
     snoozedBanner: "Automation snoozed",
@@ -121,6 +126,7 @@ const TEXT = {
     stateManual: "Manual override",
     stateSnoozed: "Snoozed",
     stateEmergency: "Emergency 100%",
+    stateFaker: "Faker",
     actionDone: "Updated.",
     actionError: (msg) => `Action failed: ${msg}`,
     moods: {
@@ -187,6 +193,7 @@ const TEXT = {
     roomsTitle: "Stimmungen & Licht",
     homeMeta: (lit, total, occ) => `${lit}/${total} an · ${occ} Präsenz`,
     homeStatusNight: "Nachtmodus aktiv",
+    homeStatusFaker: "Faker-Modus aktiv",
     homeStatusPaused: "Automatik pausiert",
     homeStatusEmergency: "Notfall 100%",
     roomCount: (lit, total, occ, autoOn) =>
@@ -211,6 +218,10 @@ const TEXT = {
     emergencyEnd: "Notfall beenden",
     emergencyBanner: "Notfallmodus aktiv — Alle Lichter auf 100% / 5000K",
     emergencyRoomBanner: "Notfall 100% aktiv",
+    faker: "Faker",
+    fakerEnd: "Faker beenden",
+    fakerBanner: "Faker-Modus aktiv — Anwesenheit wird simuliert",
+    fakerRoomBanner: "Anwesenheit simuliert",
     manualOverrideBanner: "Manuell angepasst",
     snoozedUntil: (time) => `Pausiert bis ${time}`,
     snoozedBanner: "Automatik pausiert",
@@ -268,6 +279,7 @@ const TEXT = {
     stateManual: "Manuell angepasst",
     stateSnoozed: "Pausiert",
     stateEmergency: "Notfall 100%",
+    stateFaker: "Faker",
     actionDone: "Übernommen.",
     actionError: (msg) => `Fehlgeschlagen: ${msg}`,
     moods: {
@@ -682,6 +694,7 @@ function discoverFromStates(hass) {
         "controlled_rooms",
         "any_room_occupied",
         "night_mode",
+        "faker_mode",
         "emergency_mode",
         "all_lights",
         "all_automation",
@@ -815,6 +828,7 @@ function buildDemoDiscovery() {
   const demoStates = {
     "sensor.demo_hub_status": { state: "normal", attributes: { room_count: 2 } },
     "switch.demo_hub_night": { state: "off", attributes: {} },
+    "switch.demo_hub_faker": { state: "off", attributes: {} },
     "switch.demo_hub_emergency": { state: "off", attributes: {} },
     "switch.demo_hub_lights": { state: "on", attributes: {} },
     "switch.demo_hub_auto": { state: "on", attributes: {} },
@@ -910,6 +924,7 @@ function buildDemoDiscovery() {
         entities: {
           home_status: "sensor.demo_hub_status",
           night_mode: "switch.demo_hub_night",
+          faker_mode: "switch.demo_hub_faker",
           emergency_mode: "switch.demo_hub_emergency",
           all_lights: "switch.demo_hub_lights",
           all_automation: "switch.demo_hub_auto",
@@ -1344,7 +1359,8 @@ class LuminaMoodCard extends HTMLElement {
       this._isOn(e.room_lights) ||
       roomState === "on" ||
       roomState === "cooldown" ||
-      roomState === "emergency";
+      roomState === "emergency" ||
+      roomState === "faker";
     const occupied = this._isOn(e.occupied) || attrs.occupied === true;
     const autoOn = e.automation
       ? this._isOn(e.automation)
@@ -1364,6 +1380,8 @@ class LuminaMoodCard extends HTMLElement {
       attrs.snoozed === true;
     const emergency =
       roomState === "emergency" || attrs.emergency_active === true;
+    const faker =
+      roomState === "faker" || attrs.faker_lit === true;
     const cooldown =
       roomState === "cooldown" || this._isOn(e.cooldown);
     const daylightOk =
@@ -1384,6 +1402,7 @@ class LuminaMoodCard extends HTMLElement {
       manual,
       snoozed,
       emergency,
+      faker,
       cooldown,
       daylightOk,
       attention,
@@ -1398,11 +1417,17 @@ class LuminaMoodCard extends HTMLElement {
     const hub = this._discovery?.hub;
     const he = hub?.entities || {};
     const statusState = this._state(he.home_status)?.state;
+    const statusAttrs = this._state(he.home_status)?.attributes || {};
     const roomMetas = rooms.map((r) => this._roomMeta(r));
     const emergency =
       this._isOn(he.emergency_mode) ||
       statusState === "emergency" ||
       roomMetas.some((m) => m.emergency);
+    const faker =
+      this._isOn(he.faker_mode) ||
+      statusState === "faker" ||
+      statusAttrs.faker_mode === true;
+    const fakerSummary = statusAttrs.faker_summary || "";
     const night =
       this._isOn(he.night_mode) ||
       statusState === "night" ||
@@ -1424,6 +1449,8 @@ class LuminaMoodCard extends HTMLElement {
       hub,
       he,
       emergency,
+      faker,
+      fakerSummary,
       night,
       anyLit,
       anyAuto,
@@ -1435,11 +1462,13 @@ class LuminaMoodCard extends HTMLElement {
       totalCount: roomMetas.length,
       status: emergency
         ? "emergency"
-        : night
-          ? "night"
-          : !anyAuto && roomMetas.length
-            ? "paused"
-            : "normal",
+        : faker
+          ? "faker"
+          : night
+            ? "night"
+            : !anyAuto && roomMetas.length
+              ? "paused"
+              : "normal",
     };
   }
 
@@ -1608,6 +1637,7 @@ class LuminaMoodCard extends HTMLElement {
   _homeBarHTML(hubInfo, t, standalone) {
     const emergencyArmed = Date.now() < this._emergencyArmedUntil;
     const emBusy = this._busyEntities.has("hub:emergency");
+    const fakerBusy = this._busyEntities.has("hub:faker");
     const lightsBusy = this._busyEntities.has("hub:lights");
     const autoBusy = this._busyEntities.has("hub:auto");
     const nightBusy = this._busyEntities.has("hub:night");
@@ -1619,19 +1649,23 @@ class LuminaMoodCard extends HTMLElement {
 
     const statusLabel = hubInfo.emergency
       ? t.homeStatusEmergency
-      : hubInfo.night
-        ? t.homeStatusNight
-        : hubInfo.status === "paused"
-          ? t.homeStatusPaused
-          : t.homeMeta(hubInfo.litCount, hubInfo.totalCount, hubInfo.occCount);
+      : hubInfo.faker
+        ? hubInfo.fakerSummary || t.homeStatusFaker
+        : hubInfo.night
+          ? t.homeStatusNight
+          : hubInfo.status === "paused"
+            ? t.homeStatusPaused
+            : t.homeMeta(hubInfo.litCount, hubInfo.totalCount, hubInfo.occCount);
 
     const stateCls = hubInfo.emergency
       ? "is-emergency"
-      : hubInfo.night
-        ? "is-night"
-        : hubInfo.anyLit
-          ? "is-lit-home"
-          : "";
+      : hubInfo.faker
+        ? "is-faker"
+        : hubInfo.night
+          ? "is-night"
+          : hubInfo.anyLit
+            ? "is-lit-home"
+            : "";
 
     return `<section class="home-bar ${standalone ? "is-standalone" : ""} ${stateCls}">
       ${
@@ -1640,11 +1674,16 @@ class LuminaMoodCard extends HTMLElement {
               <div class="emergency-banner-text">${iconHTML("mdi:alarm-light")}<span>${escapeHTML(t.emergencyBanner)}</span></div>
               <button type="button" class="emergency-end-btn" data-action="hub-emergency" data-focus="hub-emergency-end" ${emBusy ? "aria-busy=true" : ""}>${escapeHTML(t.emergencyEnd)}</button>
             </div>`
-          : ""
+          : hubInfo.faker
+            ? `<div class="faker-banner" role="status">
+                <div class="faker-banner-text">${iconHTML("mdi:incognito")}<span>${escapeHTML(hubInfo.fakerSummary ? `${t.homeStatusFaker} — ${hubInfo.fakerSummary}` : t.fakerBanner)}</span></div>
+                <button type="button" class="faker-end-btn" data-action="hub-faker" data-focus="hub-faker-end" ${fakerBusy ? "aria-busy=true" : ""}>${escapeHTML(t.fakerEnd)}</button>
+              </div>`
+            : ""
       }
       <div class="home-deck-top">
         <div class="home-identity">
-          <span class="home-brand-icon ${hubInfo.status}">${iconHTML(hubInfo.emergency ? "mdi:alarm-light" : hubInfo.night ? "mdi:weather-night" : "mdi:home-lightbulb-outline")}</span>
+          <span class="home-brand-icon ${hubInfo.status}">${iconHTML(hubInfo.emergency ? "mdi:alarm-light" : hubInfo.faker ? "mdi:incognito" : hubInfo.night ? "mdi:weather-night" : "mdi:home-lightbulb-outline")}</span>
           <div class="home-brand-meta">
             <span class="home-brand-name">${escapeHTML(this._config.title && standalone ? this._config.title : hubInfo.hub?.name || t.brand)}</span>
             <span class="home-status-pill ${hubInfo.status}">${escapeHTML(statusLabel)}</span>
@@ -1663,6 +1702,9 @@ class LuminaMoodCard extends HTMLElement {
           </button>
           <button type="button" class="util-pill ${hubInfo.anyAuto ? "is-auto" : ""}" role="switch" aria-checked="${hubInfo.anyAuto}" data-action="hub-auto" data-focus="hub-auto" ${autoBusy ? "aria-busy=true" : ""}>
             ${iconHTML("mdi:home-automation")}<span>${escapeHTML(t.allAuto)}</span>
+          </button>
+          <button type="button" class="util-pill is-faker-btn ${hubInfo.faker ? "is-faker" : ""}" role="switch" aria-checked="${hubInfo.faker}" data-action="hub-faker" data-focus="hub-faker" ${fakerBusy ? "aria-busy=true" : ""}>
+            ${iconHTML(hubInfo.faker ? "mdi:incognito" : "mdi:incognito-off")}<span>${escapeHTML(t.faker)}</span>
           </button>
           ${
             !hubInfo.emergency
@@ -1776,7 +1818,7 @@ class LuminaMoodCard extends HTMLElement {
 
     const detailsOpen = openDetails.has(roomKey);
 
-    return `<article class="room color-${colorSlot} ${meta.lit ? "is-lit" : ""} ${meta.emergency ? "is-emergency" : ""} ${meta.manual ? "is-manual" : ""}" style="${roomStyleVars}" data-room-card="${escapeHTML(roomKey)}">
+    return `<article class="room color-${colorSlot} ${meta.lit ? "is-lit" : ""} ${meta.emergency ? "is-emergency" : ""} ${meta.faker ? "is-faker" : ""} ${meta.manual ? "is-manual" : ""}" style="${roomStyleVars}" data-room-card="${escapeHTML(roomKey)}">
       <div class="room-heading">
         <span class="room-icon">${iconHTML(icon)}</span>
         <div class="room-title-wrap">
@@ -1835,6 +1877,14 @@ class LuminaMoodCard extends HTMLElement {
               : ""
           }
           ${
+            meta.faker
+              ? `<button type="button" data-action="info" data-entity="${escapeHTML(e.lighting_state || "")}" class="telemetry-pill is-faker">
+                  ${iconHTML("mdi:incognito")}
+                  <span>${escapeHTML(t.stateFaker)}</span>
+                </button>`
+              : ""
+          }
+          ${
             meta.attrs.night_locked === true
               ? `<button type="button" data-action="info" data-entity="${escapeHTML(e.night_lock || e.lighting_state || "")}" class="telemetry-pill is-night-lock">
                   ${iconHTML("mdi:lock")}
@@ -1868,6 +1918,11 @@ class LuminaMoodCard extends HTMLElement {
 
   _roomStatusText(meta, kelvin, t) {
     if (meta.emergency) return { text: t.stateEmergency, cls: "is-emergency" };
+    if (meta.faker) {
+      const simMood = meta.attrs.faker_mood;
+      const moodPart = simMood ? ` · ${t.moods[simMood] || simMood}` : "";
+      return { text: `${t.stateFaker}${moodPart}`, cls: "is-faker" };
+    }
     if (meta.snoozed) return { text: t.stateSnoozed, cls: "is-snoozed" };
     if (meta.manual) return { text: t.stateManual, cls: "is-manual" };
     if (meta.cooldown) return { text: t.stateCooldown, cls: "is-warn" };
@@ -2161,6 +2216,26 @@ class LuminaMoodCard extends HTMLElement {
         });
       } else {
         await this._callService("lumina_mood", "set_mood", { mood: option });
+      }
+      return;
+    }
+
+    if (action === "hub-faker") {
+      const next = !hubInfo.faker;
+      if (hubInfo.he.faker_mode) {
+        await this._callService(
+          "switch",
+          next ? "turn_on" : "turn_off",
+          { entity_id: hubInfo.he.faker_mode },
+          "hub:faker",
+        );
+      } else {
+        await this._callService(
+          "lumina_mood",
+          "set_faker_mode",
+          { enabled: next },
+          "hub:faker",
+        );
       }
       return;
     }
@@ -2703,6 +2778,38 @@ const CARD_STYLES = `
       var(--surface);
     border-color: var(--google-red);
   }
+  .home-bar.is-faker {
+    background:
+      radial-gradient(ellipse 75% 95% at 22% 0%, rgba(13, 148, 136, 0.18), transparent 72%),
+      var(--surface);
+    border-color: color-mix(in srgb, #0d9488 48%, var(--line));
+  }
+  .faker-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    margin-bottom: 10px;
+    border-radius: 11px;
+    background: linear-gradient(90deg, #0f766e, #0d9488);
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 12.5px;
+    box-shadow: 0 4px 14px rgba(13, 148, 136, 0.28);
+  }
+  .faker-banner-text { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .faker-banner-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .faker-end-btn {
+    padding: 6px 13px;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #0f766e;
+    font-size: 12px;
+    font-weight: 700;
+    min-height: 32px;
+    white-space: nowrap;
+  }
   .emergency-banner {
     display: flex;
     align-items: center;
@@ -2769,6 +2876,12 @@ const CARD_STYLES = `
     color: #ffffff;
     border-color: #dc2626;
   }
+  .home-brand-icon.faker {
+    background: color-mix(in srgb, #0d9488 18%, var(--surface));
+    color: #0f766e;
+    border-color: color-mix(in srgb, #0d9488 38%, transparent);
+  }
+  :host([data-theme="dark"]) .home-brand-icon.faker { color: #2dd4bf; }
   .home-brand-meta {
     display: flex;
     flex-direction: column;
@@ -2789,6 +2902,8 @@ const CARD_STYLES = `
     white-space: nowrap;
   }
   .home-status-pill.night { color: var(--indigo); font-weight: 600; }
+  .home-status-pill.faker { color: #0f766e; font-weight: 600; }
+  :host([data-theme="dark"]) .home-status-pill.faker { color: #2dd4bf; }
   .home-status-pill.emergency { color: #dc2626; font-weight: 700; }
 
   .home-utilities {
@@ -2841,6 +2956,13 @@ const CARD_STYLES = `
     font-size: 11.5px;
   }
   .util-pill.is-resume ha-icon { color: var(--accent); --mdc-icon-size: 13px; width: 13px; height: 13px; }
+  .util-pill.is-faker-btn.is-faker {
+    background: linear-gradient(135deg, #0f766e, #0d9488);
+    border-color: #0f766e;
+    color: #ffffff;
+    box-shadow: 0 2px 10px rgba(13, 148, 136, 0.28);
+  }
+  .util-pill.is-faker-btn.is-faker ha-icon { color: #ffffff; }
   .util-pill.is-emergency-btn {
     background: transparent;
     border-color: color-mix(in srgb, var(--google-red) 48%, var(--line));
@@ -3047,6 +3169,10 @@ const CARD_STYLES = `
     box-shadow: 0 0 0 1px #ef4444, 0 10px 26px -8px rgba(239, 68, 68, 0.36);
   }
   .room.is-emergency::before { background: #ef4444; }
+  .room.is-faker {
+    border-color: color-mix(in srgb, #0d9488 55%, var(--line));
+  }
+  .room.is-faker::before { background: #0d9488; }
 
   .room-heading {
     position: relative;
@@ -3113,6 +3239,9 @@ const CARD_STYLES = `
   .room-status.is-emergency { color: #dc2626; font-weight: 700; }
   :host([data-theme="dark"]) .room-status.is-emergency { color: #f87171; }
   .room-status.is-emergency .status-dot { background: #ef4444; opacity: 1; }
+  .room-status.is-faker { color: #0f766e; font-weight: 650; }
+  :host([data-theme="dark"]) .room-status.is-faker { color: #2dd4bf; }
+  .room-status.is-faker .status-dot { background: #0d9488; opacity: 1; }
 
   /* Sculpted Power Orb */
   .light-button {
@@ -3344,6 +3473,15 @@ const CARD_STYLES = `
   }
   :host([data-theme="dark"]) .telemetry-pill.is-night-lock {
     color: #a5b4fc;
+  }
+  .telemetry-pill.is-faker {
+    background: color-mix(in srgb, #0d9488 14%, var(--surface));
+    border-color: color-mix(in srgb, #0d9488 40%, var(--line));
+    color: #0f766e;
+    font-weight: 650;
+  }
+  :host([data-theme="dark"]) .telemetry-pill.is-faker {
+    color: #2dd4bf;
   }
   .occ-dot {
     width: 7px;

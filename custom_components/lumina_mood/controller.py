@@ -56,6 +56,7 @@ from .const import (
     MOODS_LIST,
     STATE_COOLDOWN,
     STATE_EMERGENCY,
+    STATE_FAKER,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
     STATE_ON,
@@ -168,6 +169,9 @@ class RoomController:
         self._manual_override_off: bool = False
         self._snooze_until: datetime | None = None
         self._emergency_active: bool = False
+        self._faker_active: bool = False
+        self._faker_lit: bool = False
+        self._faker_mood: str | None = None
 
         # Daylight & harvesting state
         self._daylight = DaylightEngine(self._build_daylight_config())
@@ -299,13 +303,38 @@ class RoomController:
 
     @property
     def is_lights_active(self) -> bool:
-        """Return True if room lights are currently commanded ON, cooldown, or emergency."""
-        return self._room_state in (STATE_ON, STATE_COOLDOWN, STATE_EMERGENCY)
+        """Return True if room lights are currently commanded ON, cooldown, emergency, or faker."""
+        return self._room_state in (
+            STATE_ON,
+            STATE_COOLDOWN,
+            STATE_EMERGENCY,
+            STATE_FAKER,
+        )
 
     @property
     def is_emergency(self) -> bool:
         """Return True if whole-home Emergency Mode is active on this room."""
         return self._emergency_active
+
+    @property
+    def is_faker_active(self) -> bool:
+        """Return True while whole-home Faker Mode controls this room."""
+        return self._faker_active
+
+    @property
+    def is_faker_lit(self) -> bool:
+        """Return True while Faker Mode has simulated lights ON in this room."""
+        return self._faker_active and self._faker_lit
+
+    @property
+    def faker_mood(self) -> str | None:
+        """Return the active simulated Faker mood, if lit."""
+        return self._faker_mood if self._faker_active else None
+
+    @property
+    def is_faker_excluded_by_area(self) -> bool:
+        """Return True if any managed Area carries a `lumina_no_faker` / `virtual` label."""
+        return self.devices.area_no_faker
 
     @property
     def is_manual_override(self) -> bool:
@@ -374,6 +403,10 @@ class RoomController:
             "dwell_remaining_seconds": snap.dwell_remaining_s,
             "manual_override": self._manual_override,
             "emergency_active": self._emergency_active,
+            "faker_active": self._faker_active,
+            "faker_lit": self.is_faker_lit,
+            "faker_mood": self.faker_mood,
+            "area_no_faker": self.devices.area_no_faker,
             "snoozed": self.is_snoozed,
             "snooze_until": (
                 None if self._snooze_until is None else self._snooze_until.isoformat()
@@ -549,6 +582,7 @@ class RoomController:
             suppressed_occupancy_sensors=discovered.suppressed_occupancy_sensors,
             light_reasons=reasons,
             area_night_lock=discovered.area_night_lock,
+            area_no_faker=discovered.area_no_faker,
         )
 
     def _attach_device_listeners(self) -> None:
@@ -791,7 +825,7 @@ class RoomController:
         self._daylight_harvesting_enabled = enabled
         self._daylight.update_config(self._build_daylight_config())
         self._evaluate_daylight(force_immediate=False)
-        if self.is_lights_active and not self._manual_override:
+        if self.is_lights_active and not self._manual_override and not self._faker_active:
             await self._async_apply_current_lighting(force_apply=True)
         self._notify_listeners()
 
@@ -870,7 +904,7 @@ class RoomController:
             self._mood = mood
         self._manual_override = False
         self._manual_override_off = False
-        if not self._emergency_active:
+        if not self._emergency_active and not self._faker_active:
             if self.is_lights_active:
                 should_check_daylight = (
                     mood == MOOD_AUTO
@@ -1010,6 +1044,13 @@ class RoomController:
         self._manual_override_off = False
         self._sensor_occupied = self._compute_any_occupancy_on()
 
+        if self._faker_active:
+            await self._async_turn_off_room(
+                force=False, target_state=STATE_OFF, calibrate=False
+            )
+            self._notify_listeners()
+            return
+
         if not self._automation_enabled:
             await self._async_turn_off_room(force=False, target_state=STATE_OFF)
         elif self.is_snoozed:
@@ -1027,6 +1068,126 @@ class RoomController:
             )
             self._fire_event(STATE_ON)
 
+        self._notify_listeners()
+
+    async def async_set_faker(
+        self,
+        active: bool,
+        *,
+        lit: bool = False,
+        mood: str | None = None,
+    ) -> None:
+        """Apply or clear whole-home Faker Mode presence simulation on this room.
+
+        Simulates realistic moods without mutating the room's stored `_mood` or
+        corrupting learned artificial lux calibration offsets.
+        """
+        if not active:
+            if not self._faker_active:
+                return
+            self._faker_active = False
+            self._faker_lit = False
+            self._faker_mood = None
+            self._clear_hold_timer()
+            self._clear_cooldown_timer()
+            self._sensor_occupied = self._compute_any_occupancy_on()
+            if self._emergency_active:
+                self._notify_listeners()
+                return
+            if not self._automation_enabled:
+                await self._async_turn_off_room(
+                    force=False, target_state=STATE_OFF, calibrate=False
+                )
+            elif self.is_snoozed:
+                await self._async_turn_off_room(
+                    force=False, target_state=STATE_SNOOZED, calibrate=False
+                )
+            elif not self._sensor_occupied:
+                await self._async_turn_off_room(
+                    force=False, target_state=STATE_OFF, calibrate=False
+                )
+            elif self._should_suppress_for_daylight():
+                await self._async_turn_off_room(
+                    force=False,
+                    target_state=STATE_SUPPRESSED_DAYLIGHT,
+                    calibrate=False,
+                )
+            else:
+                self._room_state = STATE_ON
+                await self._async_apply_current_lighting(
+                    reroll_gradients=False, force_apply=True
+                )
+                self._fire_event(STATE_ON)
+            self._notify_listeners()
+            return
+
+        self._faker_active = True
+        self._clear_hold_timer()
+        self._clear_cooldown_timer()
+        if self._calibration_timer is not None:
+            self._calibration_timer()
+            self._calibration_timer = None
+        self._manual_override = False
+        self._manual_override_off = False
+
+        if self._emergency_active:
+            self._faker_lit = lit
+            self._faker_mood = mood if lit else None
+            self._notify_listeners()
+            return
+
+        if not lit:
+            self._faker_lit = False
+            self._faker_mood = None
+            if self.is_lights_active or self._room_state != STATE_OFF:
+                await self._async_turn_off_room(
+                    force=False,
+                    target_state=STATE_OFF,
+                    transition=3.0,
+                    calibrate=False,
+                )
+            self._notify_listeners()
+            return
+
+        sim_mood = mood if mood in MOODS_LIST else MOOD_AUTO
+        was_lit = self._faker_lit and self._room_state == STATE_FAKER
+        self._faker_lit = True
+        self._faker_mood = sim_mood
+
+        local_now = dt_util.now()
+        local_hour = local_now.hour + local_now.minute / 60.0
+        profile = resolve_mood_profile(
+            sim_mood,
+            sun_elevation=self._read_sun_elevation(),
+            local_hour=local_hour,
+        )
+        primary, secondary, accent, off_lights = self._resolve_lights_for_profile(
+            profile, mood_override=sim_mood
+        )
+        self._room_state = STATE_FAKER
+        await self._light_engine.apply_profile(
+            profile,
+            primary_lights=primary,
+            secondary_lights=secondary,
+            accent_lights=accent,
+            off_lights=off_lights,
+            reroll_gradients=not was_lit,
+        )
+        effective_brightness = self._effective_brightness_fraction(
+            profile, primary, secondary, accent
+        )
+        self._last_applied_brightness_pct = round(effective_brightness * 100)
+        self._last_applied_effective_brightness = effective_brightness
+        self._last_applied_kelvin = (
+            profile.primary.color_temp_kelvin if profile.primary else None
+        )
+        self._last_harvest_apply_ts = time.monotonic()
+        self._daylight.set_lights_state(
+            lights_on=effective_brightness > 0.0,
+            brightness_fraction=effective_brightness,
+            now=time.monotonic(),
+        )
+        self._fire_event(STATE_FAKER)
         self._notify_listeners()
 
     async def async_recalibrate(self) -> None:
@@ -1062,7 +1223,7 @@ class RoomController:
         self.hass.async_create_task(self._async_handle_door_entry())
 
     async def _async_handle_door_entry(self) -> None:
-        if self._emergency_active:
+        if self._emergency_active or self._faker_active:
             return
         if not self._automation_enabled or not self._door_entry_enabled:
             return
@@ -1090,7 +1251,7 @@ class RoomController:
         occupied_now = self._compute_any_occupancy_on()
         self._sensor_occupied = occupied_now
 
-        if self._emergency_active or not self._automation_enabled:
+        if self._emergency_active or self._faker_active or not self._automation_enabled:
             self._notify_listeners()
             return
 
@@ -1137,6 +1298,7 @@ class RoomController:
 
         if (
             self._emergency_active
+            or self._faker_active
             or not self._automation_enabled
             or self.is_snoozed
             or self._manual_override
@@ -1199,7 +1361,7 @@ class RoomController:
     async def _async_handle_manual_light_change(
         self, entity_id: str, new_state_str: str
     ) -> None:
-        if self._emergency_active or not self._automation_enabled:
+        if self._emergency_active or self._faker_active or not self._automation_enabled:
             return
 
         if new_state_str == HA_STATE_OFF and self.is_lights_active:
@@ -1317,7 +1479,8 @@ class RoomController:
     async def _async_handle_media_change(self) -> None:
         prev_tv_on = self._tv_on
         self._tv_on = self._compute_any_tv_on()
-        if self._emergency_active:
+        if self._emergency_active or self._faker_active:
+            self._notify_listeners()
             return
 
         mood_changed = False
@@ -1371,6 +1534,7 @@ class RoomController:
 
         if (
             self._emergency_active
+            or self._faker_active
             or not self._automation_enabled
             or self.is_snoozed
             or self._manual_override
@@ -1480,6 +1644,7 @@ class RoomController:
                 (self.devices.tv_off_lights != prev_tv_off or self._tv_on != prev_tv_on)
                 and self.is_lights_active
                 and not self._emergency_active
+                and not self._faker_active
                 and not self._manual_override
                 and not self.is_snoozed
                 and self._automation_enabled
@@ -1513,6 +1678,7 @@ class RoomController:
         if (
             self._sensor_occupied
             or self._emergency_active
+            or self._faker_active
             or not self._automation_enabled
         ):
             return
@@ -1571,7 +1737,7 @@ class RoomController:
         self.hass.async_create_task(self._async_finish_cooldown())
 
     async def _async_finish_cooldown(self) -> None:
-        if self._sensor_occupied:
+        if self._sensor_occupied or self._faker_active:
             return
         self._manual_override = False
         self._manual_override_off = False
@@ -1596,7 +1762,7 @@ class RoomController:
 
     async def _async_reconcile(self, *, reason: str) -> None:
         _LOGGER.debug("%s: reconciling state (%s)", self.room_name, reason)
-        if self._emergency_active:
+        if self._emergency_active or self._faker_active:
             return
         if not self._automation_enabled:
             return
@@ -1661,6 +1827,7 @@ class RoomController:
         force: bool,
         target_state: str,
         transition: float = 2.5,
+        calibrate: bool = True,
     ) -> None:
         self._clear_hold_timer()
         self._clear_cooldown_timer()
@@ -1685,7 +1852,8 @@ class RoomController:
         self._fire_event(target_state)
 
         if (
-            was_on
+            calibrate
+            and was_on
             and any_physically_on
             and lux_before is not None
             and prev_brightness >= 0.25
@@ -1785,7 +1953,10 @@ class RoomController:
         return profile
 
     def _resolve_lights_for_profile(
-        self, profile: MoodProfile
+        self,
+        profile: MoodProfile,
+        *,
+        mood_override: str | None = None,
     ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         """Return (primary, secondary, accent, off_lights) respecting mood & night tags.
 
@@ -1797,8 +1968,9 @@ class RoomController:
         3. In `night` or late-night circadian (`auto_night`), if any secondary or accent
            light remains available, primary (overhead) lights are automatically kept OFF.
         """
-        is_night = self._mood == MOOD_NIGHT or profile.name == "auto_night"
-        active_moods: set[str] = {self._mood}
+        effective_mood = self._mood if mood_override is None else mood_override
+        is_night = effective_mood == MOOD_NIGHT or profile.name == "auto_night"
+        active_moods: set[str] = {effective_mood}
         if is_night:
             active_moods.add(MOOD_NIGHT)
         elif profile.name == "auto_day":

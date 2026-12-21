@@ -27,6 +27,7 @@ async def async_setup_entry(
         async_add_entities(
             [
                 HubNightModeSwitch(runtime),
+                HubFakerModeSwitch(runtime),
                 HubEmergencyModeSwitch(runtime),
                 HubAllLightsSwitch(runtime),
                 HubAllAutomationSwitch(runtime),
@@ -277,6 +278,34 @@ class HubNightModeSwitch(LuminaHubEntity, SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Restore every Lumina room to its pre-night mood."""
         await self._hub.async_set_night_mode(False)
+
+
+class HubFakerModeSwitch(LuminaHubEntity, SwitchEntity, RestoreEntity):
+    """Whole-home Faker Mode (presence simulation / burglar deterrent)."""
+
+    def __init__(self, hub: HubController) -> None:
+        """Initialize Faker Mode switch."""
+        super().__init__(hub, "faker_mode")
+
+    @property
+    def is_on(self) -> bool:
+        """Return True while Faker Mode is active."""
+        return self._hub.faker_mode
+
+    async def async_added_to_hass(self) -> None:
+        """Restore previous Faker Mode state on HA boot (e.g. during vacation)."""
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state == STATE_ON:
+            self._hub.restore_faker_mode(True)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Activate Faker Mode across eligible Lumina rooms."""
+        await self._hub.async_set_faker_mode(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Deactivate Faker Mode and resume normal room control."""
+        await self._hub.async_set_faker_mode(False)
 
 
 class HubEmergencyModeSwitch(LuminaHubEntity, SwitchEntity):

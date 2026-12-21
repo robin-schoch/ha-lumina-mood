@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Lumina Mood Setup",
-        "description": "Add a room / open-plan zone controller, or add the Central Home Controller for whole-apartment Night Mode, Emergency Mode, and master controls.",
+        "description": "Add a room / open-plan zone controller, or add the Central Home Controller for whole-apartment Night Mode, Faker Mode, Emergency Mode, and master controls.",
         "menu_options": {
           "room": "Add Room or Open-Plan Zone",
           "hub": "Add Central Home Controller (Whole Home)"
@@ -20,7 +20,7 @@
       },
       "hub": {
         "title": "Add Central Home Controller",
-        "description": "Creates a single whole-apartment controller that automatically links all Lumina Mood rooms—giving you one-tap Night Mode, full-brightness Emergency Mode, Whole-Home Mood, All Lights, and All Automation controls.",
+        "description": "Creates a single whole-apartment controller that automatically links all Lumina Mood rooms—giving you one-tap Night Mode, Faker Mode (presence simulation), full-brightness Emergency Mode, Whole-Home Mood, All Lights, and All Automation controls.",
         "data": {
           "name": "Central Controller Name"
         }
@@ -55,10 +55,11 @@
       },
       "hub_options": {
         "title": "Central Home Controller Options",
-        "description": "Emergency Mode automatically blasts 100% full white across every Lumina Mood room. Optionally include additional lights outside Lumina rooms.",
+        "description": "Emergency Mode automatically blasts 100% full white across every Lumina Mood room. Optionally include additional lights outside Lumina rooms or exclude areas from Faker Mode.",
         "data": {
           "extra_emergency_lights": "Extra Lights to Turn On in Emergency Mode",
-          "emergency_all_ha_lights": "Include ALL Home Assistant Lights in Emergency Mode"
+          "emergency_all_ha_lights": "Include ALL Home Assistant Lights in Emergency Mode",
+          "faker_excluded_areas": "Areas Excluded from Faker Mode"
         }
       }
     }
@@ -163,7 +164,8 @@
           "suppressed_daylight": "Suppressed (Daylight)",
           "manual_override": "Manual Override",
           "snoozed": "Snoozed",
-          "emergency": "Emergency"
+          "emergency": "Emergency",
+          "faker": "Faker"
         }
       },
       "natural_lux": {
@@ -197,6 +199,7 @@
         "name": "Home Status",
         "state": {
           "normal": "Normal",
+          "faker": "Faker Mode",
           "night": "Night Mode",
           "emergency": "Emergency",
           "paused": "Paused"
@@ -230,6 +233,9 @@
       },
       "night_mode": {
         "name": "Night Mode"
+      },
+      "faker_mode": {
+        "name": "Faker Mode"
       },
       "emergency_mode": {
         "name": "Emergency Mode"
@@ -308,6 +314,16 @@
         "enabled": {
           "name": "Enabled",
           "description": "Turn full-brightness Emergency Mode on or off."
+        }
+      }
+    },
+    "set_faker_mode": {
+      "name": "Set Faker Mode",
+      "description": "Enable or disable realistic presence simulation across eligible Lumina Mood rooms to make the home look occupied.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Turn whole-home Faker Mode on or off."
         }
       }
     }

@@ -63,3 +63,11 @@ set_emergency:
       default: true
       selector:
         boolean:
+
+set_faker_mode:
+  fields:
+    enabled:
+      required: true
+      default: true
+      selector:
+        boolean:

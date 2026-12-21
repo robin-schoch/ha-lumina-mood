@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lumina_mood"
-VERSION = "0.10.3"
+VERSION = "0.11.0"
 FRONTEND_SCRIPT_URL = f"/{DOMAIN}/lumina-mood-card.js"
 FRONTEND_SCRIPT_VERSIONED_URL = f"{FRONTEND_SCRIPT_URL}?v={VERSION}"
 WS_TYPE_GET_ROOMS = f"{DOMAIN}/get_rooms"
@@ -16,6 +16,7 @@ HUB_UNIQUE_ID = "lumina_home_hub"
 DEFAULT_HUB_NAME = "Lumina Home"
 CONF_EXTRA_EMERGENCY_LIGHTS = "extra_emergency_lights"
 CONF_EMERGENCY_ALL_HA_LIGHTS = "emergency_all_ha_lights"
+CONF_FAKER_EXCLUDED_AREAS = "faker_excluded_areas"
 CONF_AREA_ID = "area_id"
 CONF_AREA_IDS = "area_ids"
 CONF_NAME = "name"
@@ -52,6 +53,9 @@ LABEL_NIGHT_LOCK_ALIASES: frozenset[str] = frozenset(
         "lumina_sleep_lock",
         "sleep_lock",
     }
+)
+LABEL_NO_FAKER_ALIASES: frozenset[str] = frozenset(
+    {"lumina_no_faker", "no_faker", "virtual"}
 )
 LABEL_NO_TV_ALIASES: frozenset[str] = frozenset(
     {"lumina_no_tv", "no_tv", "lumina_off_on_tv", "off_on_tv", "lumina_tv_off", "tv_off"}
@@ -102,11 +106,13 @@ STATE_SUPPRESSED_DAYLIGHT = "suppressed_daylight"
 STATE_MANUAL_OVERRIDE = "manual_override"
 STATE_SNOOZED = "snoozed"
 STATE_EMERGENCY = "emergency"
+STATE_FAKER = "faker"
 
 # Central hub statuses
 HUB_STATUS_NORMAL = "normal"
 HUB_STATUS_NIGHT = "night"
 HUB_STATUS_EMERGENCY = "emergency"
+HUB_STATUS_FAKER = "faker"
 HUB_STATUS_PAUSED = "paused"
 
 # Default timing & daylight tuning (zero-click sane defaults)
@@ -133,6 +139,7 @@ SERVICE_RESUME_AUTO = "resume_auto"
 SERVICE_RECALIBRATE = "recalibrate"
 SERVICE_SET_NIGHT_MODE = "set_night_mode"
 SERVICE_SET_EMERGENCY = "set_emergency"
+SERVICE_SET_FAKER_MODE = "set_faker_mode"
 
 # Storage
 STORAGE_VERSION = 1

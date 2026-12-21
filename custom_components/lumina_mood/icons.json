@@ -140,6 +140,12 @@
       "night_mode": {
         "default": "mdi:weather-night"
       },
+      "faker_mode": {
+        "default": "mdi:incognito-off",
+        "state": {
+          "on": "mdi:incognito"
+        }
+      },
       "emergency_mode": {
         "default": "mdi:alarm-light-outline"
       },
@@ -169,6 +175,9 @@
     },
     "set_emergency": {
       "service": "mdi:alarm-light-outline"
+    },
+    "set_faker_mode": {
+      "service": "mdi:incognito"
     }
   }
 }

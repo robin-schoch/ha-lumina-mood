@@ -303,6 +303,7 @@ class TestFrontendBackend(unittest.TestCase):
                 _FakeEnt("sensor.unrelated", "other_prefix", "wk"),
                 _FakeEnt("select.an_mood", "an_mood", "an"),
                 _FakeEnt("switch.hub_night", "hub_night_mode", "hub"),
+                _FakeEnt("switch.hub_faker", "hub_faker_mode", "hub"),
                 _FakeEnt("switch.hub_em", "hub_emergency_mode", "hub"),
             ]
         )
@@ -340,6 +341,7 @@ class TestFrontendBackend(unittest.TestCase):
                 "name": "Lumina Home",
                 "entities": {
                     "night_mode": "switch.hub_night",
+                    "faker_mode": "switch.hub_faker",
                     "emergency_mode": "switch.hub_em",
                 },
             },
@@ -435,6 +437,10 @@ class TestFrontendBackend(unittest.TestCase):
             "data-sensor-entity",
             "effective_brightness_pct",
             "natural_lux_maintaining_daylight",
+            "hub-faker",
+            "faker-banner",
+            "faker_mode",
+            "set_faker_mode",
         ):
             self.assertIn(token, src)
 

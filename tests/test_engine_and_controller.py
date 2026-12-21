@@ -215,10 +215,12 @@ from custom_components.lumina_mood.const import (
     CONF_AREA_IDS,
     CONF_ENTRY_TYPE,
     CONF_EXTRA_EMERGENCY_LIGHTS,
+    CONF_FAKER_EXCLUDED_AREAS,
     CONF_NAME,
     CONF_TV_OFF_LIGHTS,
     ENTRY_TYPE_HUB,
     HUB_STATUS_EMERGENCY,
+    HUB_STATUS_FAKER,
     HUB_STATUS_NIGHT,
     HUB_STATUS_NORMAL,
     HUB_STATUS_PAUSED,
@@ -232,6 +234,7 @@ from custom_components.lumina_mood.const import (
     MOOD_RELAX,
     STATE_COOLDOWN,
     STATE_EMERGENCY,
+    STATE_FAKER,
     STATE_MANUAL_OVERRIDE,
     STATE_OFF,
     STATE_ON,
@@ -2900,6 +2903,253 @@ class TestEngineAndController(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(ctrl.daylight_snapshot.estimated_light_lux, 441.3, places=1)
 
         await ctrl.async_stop()
+
+    async def test_hub_faker_mode_lifecycle_isolation_and_priorities(self) -> None:
+        """Faker Mode simulates presence across eligible rooms while isolating room state."""
+        import random as _random
+
+        hass = FakeHass()
+        hass.label_registry.labels = {
+            "lbl_no_relax": FakeLabelEntry("lbl_no_relax", "lumina_no_relax"),
+            "lbl_no_night": FakeLabelEntry("lbl_no_night", "lumina_no_night"),
+            "lbl_no_faker": FakeLabelEntry("lbl_no_faker", "lumina_no_faker"),
+            "lbl_virtual": FakeLabelEntry("lbl_virtual", "virtual"),
+        }
+        hass.area_registry.areas["living"] = FakeAreaEntry("living", "Wohnzimmer")
+        hass.area_registry.areas["bedroom"] = FakeAreaEntry(
+            "bedroom", "Schlafzimmer", labels={"lbl_no_night"}
+        )
+        hass.area_registry.areas["server"] = FakeAreaEntry(
+            "server", "Server", labels={"lbl_virtual"}
+        )
+        hass.area_registry.areas["secret"] = FakeAreaEntry(
+            "secret", "Gallery", labels={"lbl_no_faker"}
+        )
+        hass.area_registry.areas["excluded_opt"] = FakeAreaEntry("excluded_opt", "Lounge")
+        hass.entity_registry.entities = {
+            "binary_sensor.living_occ": FakeEntityEntry(
+                "binary_sensor.living_occ",
+                "binary_sensor",
+                area_id="living",
+                device_class="occupancy",
+            ),
+            "binary_sensor.living_door": FakeEntityEntry(
+                "binary_sensor.living_door",
+                "binary_sensor",
+                area_id="living",
+                device_class="door",
+            ),
+            "sensor.living_lux": FakeEntityEntry(
+                "sensor.living_lux",
+                "sensor",
+                area_id="living",
+                device_class="illuminance",
+            ),
+            "light.living_main": FakeEntityEntry(
+                "light.living_main",
+                "light",
+                area_id="living",
+                original_name="Main",
+                labels={"lbl_no_relax"},
+            ),
+            "light.living_lamp": FakeEntityEntry(
+                "light.living_lamp",
+                "light",
+                area_id="living",
+                original_name="Floor Lamp",
+            ),
+            "light.bed_main": FakeEntityEntry(
+                "light.bed_main", "light", area_id="bedroom", original_name="Ceiling"
+            ),
+            "light.server_main": FakeEntityEntry(
+                "light.server_main", "light", area_id="server", original_name="Rack"
+            ),
+            "light.secret_main": FakeEntityEntry(
+                "light.secret_main", "light", area_id="secret", original_name="Art"
+            ),
+            "light.lounge_main": FakeEntityEntry(
+                "light.lounge_main",
+                "light",
+                area_id="excluded_opt",
+                original_name="Lounge",
+            ),
+        }
+        hass.states.set("sun.sun", "below_horizon", {"elevation": -20.0}, fire=False)
+        hass.states.set("binary_sensor.living_occ", "off", fire=False)
+        hass.states.set("binary_sensor.living_door", "off", fire=False)
+        hass.states.set("sensor.living_lux", "5.0", fire=False)
+        for lid in (
+            "light.living_main",
+            "light.living_lamp",
+            "light.bed_main",
+            "light.server_main",
+            "light.secret_main",
+            "light.lounge_main",
+        ):
+            hass.states.set(lid, "off", {"supported_color_modes": ["color_temp"]}, fire=False)
+
+        arb = LightArbitrator()
+        ctrl_living = RoomController(
+            hass, FakeConfigEntry("e_liv", "Wohnzimmer", {CONF_AREA_IDS: ["living"]}), arb
+        )
+        ctrl_bed = RoomController(
+            hass, FakeConfigEntry("e_bed", "Schlafzimmer", {CONF_AREA_IDS: ["bedroom"]}), arb
+        )
+        ctrl_server = RoomController(
+            hass, FakeConfigEntry("e_srv", "Server", {CONF_AREA_IDS: ["server"]}), arb
+        )
+        ctrl_secret = RoomController(
+            hass, FakeConfigEntry("e_sec", "Gallery", {CONF_AREA_IDS: ["secret"]}), arb
+        )
+        ctrl_opt = RoomController(
+            hass,
+            FakeConfigEntry("e_opt", "Lounge", {CONF_AREA_IDS: ["excluded_opt"]}),
+            arb,
+        )
+        hub = HubController(
+            hass,
+            FakeConfigEntry(
+                "e_hub",
+                "Lumina Home",
+                {CONF_ENTRY_TYPE: ENTRY_TYPE_HUB, CONF_NAME: "Lumina Home"},
+                options={CONF_FAKER_EXCLUDED_AREAS: ["excluded_opt"]},
+            ),
+            arb,
+        )
+        hub._faker_engine._rng = _random.Random(12345)
+
+        for room in (ctrl_living, ctrl_bed, ctrl_server, ctrl_secret, ctrl_opt):
+            await room.async_start()
+        await hub.async_start()
+        for room in (ctrl_living, ctrl_bed, ctrl_server, ctrl_secret, ctrl_opt):
+            hub.attach_room(room)
+
+        self.assertTrue(ctrl_server.is_faker_excluded_by_area)
+        self.assertTrue(ctrl_secret.is_faker_excluded_by_area)
+        self.assertFalse(ctrl_living.is_faker_excluded_by_area)
+
+        # Keep Living Room in MOOD_DAY before Faker starts; Faker must preserve it!
+        await ctrl_living.async_set_mood(MOOD_DAY)
+
+        evening_now = datetime(2026, 12, 21, 19, 30, tzinfo=UTC)
+        with patch("custom_components.lumina_mood.hub.dt_util.now", return_value=evening_now), patch(
+            "custom_components.lumina_mood.controller.dt_util.now", return_value=evening_now
+        ):
+            # 1. Enable Faker during evening -> Living Room lights up in STATE_FAKER;
+            #    excluded areas (virtual, lumina_no_faker, hub option) stay OFF.
+            await hub.async_set_faker_mode(True)
+            await hass.flush_tasks()
+
+            self.assertTrue(hub.faker_mode)
+            self.assertEqual(hub.home_status, HUB_STATUS_FAKER)
+            self.assertEqual(hub.faker_phase, "evening")
+            self.assertIsNotNone(hub.faker_summary)
+            self.assertIsNotNone(hub._faker_timer)
+
+            self.assertEqual(ctrl_living.room_state, STATE_FAKER)
+            self.assertTrue(ctrl_living.is_faker_active)
+            self.assertTrue(ctrl_living.is_faker_lit)
+            self.assertTrue(ctrl_living.is_lights_active)
+            self.assertEqual(ctrl_living.mood, MOOD_DAY)  # Never mutated!
+
+            self.assertEqual(ctrl_server.room_state, STATE_OFF)
+            self.assertEqual(ctrl_secret.room_state, STATE_OFF)
+            self.assertEqual(ctrl_opt.room_state, STATE_OFF)
+            self.assertEqual(hass.states.get("light.server_main").state, "off")
+            self.assertEqual(hass.states.get("light.secret_main").state, "off")
+            self.assertEqual(hass.states.get("light.lounge_main").state, "off")
+
+            # Verify no self-illumination calibration timer was scheduled during Faker
+            self.assertEqual([fn for secs, fn in hass.pending_timers if secs == 5.0], [])
+
+            # 2. Verify simulated mood respects lumina_no_relax on light.living_main
+            await ctrl_living.async_set_faker(True, lit=True, mood=MOOD_RELAX)
+            self.assertEqual(hass.states.get("light.living_main").state, "off")
+            self.assertEqual(hass.states.get("light.living_lamp").state, "on")
+            self.assertEqual(ctrl_living.mood, MOOD_DAY)
+
+            # 3. Verify simulated mood respects area lumina_no_night on bedroom
+            await ctrl_bed.async_set_faker(True, lit=True, mood=MOOD_NIGHT)
+            self.assertEqual(hass.states.get("light.bed_main").state, "off")
+
+            # 4. Real occupancy, door opening, manual light toggle, and daylight updates
+            #    must NOT overwrite STATE_FAKER!
+            hass.states.set("binary_sensor.living_occ", "on")
+            hass.states.set("binary_sensor.living_door", "on")
+            arb._recent_contexts.clear()
+            arb._recent_entity_writes.clear()
+            hass.states.set(
+                "light.living_lamp",
+                "on",
+                {"supported_color_modes": ["color_temp"], "brightness": 220},
+                context=Context(user_id="human"),
+            )
+            await ctrl_living.async_set_mood(MOOD_CLEAN)
+            await hass.flush_tasks()
+            self.assertEqual(ctrl_living.room_state, STATE_FAKER)
+            self.assertFalse(ctrl_living.is_manual_override)
+            self.assertEqual(ctrl_living.mood, MOOD_CLEAN)  # stored mood updated silently
+
+            # 5. Emergency Mode overrides Faker temporarily and resumes Faker when cleared
+            await hub.async_set_emergency_mode(True)
+            await hass.flush_tasks()
+            self.assertEqual(hub.home_status, HUB_STATUS_EMERGENCY)
+            self.assertTrue(hub.faker_mode)
+            self.assertIsNone(hub._faker_timer)
+            self.assertEqual(ctrl_living.room_state, STATE_EMERGENCY)
+
+            await hub.async_set_emergency_mode(False)
+            await hass.flush_tasks()
+            self.assertEqual(hub.home_status, HUB_STATUS_FAKER)
+            self.assertIsNotNone(hub._faker_timer)
+            self.assertEqual(ctrl_living.room_state, STATE_FAKER)
+
+            # 6. Night Mode disables Faker cleanly
+            await hub.async_set_night_mode(True)
+            await hass.flush_tasks()
+            self.assertFalse(hub.faker_mode)
+            self.assertEqual(hub.home_status, HUB_STATUS_NIGHT)
+            self.assertIsNone(hub._faker_timer)
+            self.assertFalse(ctrl_living.is_faker_active)
+
+            # 7. Home Mood / All Lights / All Automation(False) / Resume All disable Faker
+            for exit_action in (
+                lambda: hub.async_set_home_mood(MOOD_AUTO),
+                lambda: hub.async_set_all_lights(True),
+                lambda: hub.async_set_all_automation(False),
+                hub.async_resume_all_auto,
+            ):
+                await hub.async_set_faker_mode(True)
+                await hass.flush_tasks()
+                self.assertTrue(hub.faker_mode)
+                await exit_action()
+                await hass.flush_tasks()
+                self.assertFalse(hub.faker_mode)
+                self.assertIsNone(hub._faker_timer)
+                self.assertFalse(ctrl_living.is_faker_active)
+
+            # 8. Turning Faker OFF restores unoccupied rooms to OFF cleanly
+            hass.states.set("binary_sensor.living_occ", "off")
+            await hass.flush_tasks()
+            await hub.async_set_faker_mode(True)
+            await hass.flush_tasks()
+            await hub.async_set_faker_mode(False)
+            await hass.flush_tasks()
+            self.assertEqual(ctrl_living.room_state, STATE_OFF)
+            self.assertEqual(hass.states.get("light.living_lamp").state, "off")
+            self.assertEqual([fn for secs, fn in hass.pending_timers if secs == 5.0], [])
+
+        # 9. restore_faker_mode(True) schedules deferred startup step; async_stop cancels it
+        hass.pending_timers.clear()
+        hub.restore_faker_mode(True)
+        self.assertTrue(hub.faker_mode)
+        self.assertEqual([secs for secs, _fn in hass.pending_timers], [3.0])
+        await hub.async_stop()
+        self.assertIsNone(hub._faker_timer)
+        self.assertEqual(hass.pending_timers, [])
+
+        for room in (ctrl_living, ctrl_bed, ctrl_server, ctrl_secret, ctrl_opt):
+            await room.async_stop()
 
 
 if __name__ == "__main__":

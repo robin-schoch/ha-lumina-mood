@@ -25,6 +25,7 @@ from .const import (
     SERVICE_RECALIBRATE,
     SERVICE_RESUME_AUTO,
     SERVICE_SET_EMERGENCY,
+    SERVICE_SET_FAKER_MODE,
     SERVICE_SET_MOOD,
     SERVICE_SET_NIGHT_MODE,
     SERVICE_SNOOZE,
@@ -99,6 +100,7 @@ ALL_SERVICES: tuple[str, ...] = (
     SERVICE_RECALIBRATE,
     SERVICE_SET_NIGHT_MODE,
     SERVICE_SET_EMERGENCY,
+    SERVICE_SET_FAKER_MODE,
 )
 
 
@@ -203,6 +205,16 @@ def _async_register_services(hass: HomeAssistant) -> None:
         if controllers:
             await asyncio.gather(*(c.async_set_emergency(enabled) for c in controllers))
 
+    async def _handle_set_faker_mode(call: ServiceCall) -> None:
+        enabled = bool(call.data[ATTR_ENABLED])
+        hub: HubController | None = _get_domain_store(hass).get("hub")
+        if hub is None:
+            _LOGGER.warning(
+                "Cannot toggle Faker Mode: Central Home Controller is not configured"
+            )
+            return
+        await hub.async_set_faker_mode(enabled)
+
     hass.services.async_register(
         DOMAIN, SERVICE_SET_MOOD, _handle_set_mood, schema=SET_MOOD_SCHEMA
     )
@@ -220,6 +232,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_SET_EMERGENCY, _handle_set_emergency, schema=ENABLED_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_FAKER_MODE, _handle_set_faker_mode, schema=ENABLED_SCHEMA
     )
 
 

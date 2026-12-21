@@ -378,8 +378,8 @@ async def run_integration_test(config_dir: Path) -> None:
         hub_entities = [
             e for e in ent_reg.entities.values() if e.config_entry_id == hub_entry.entry_id
         ]
-        assert len(hub_entities) == 9, (
-            f"Expected 9 Hub entities, found {len(hub_entities)}: {[e.entity_id for e in hub_entities]}"
+        assert len(hub_entities) == 10, (
+            f"Expected 10 Hub entities, found {len(hub_entities)}: {[e.entity_id for e in hub_entities]}"
         )
         hub_rooms = hass.states.get("sensor.lumina_home_controlled_rooms")
         assert hub_rooms is not None and "Kitchen & Dining Room" in hub_rooms.state, hub_rooms
@@ -396,6 +396,7 @@ async def run_integration_test(config_dir: Path) -> None:
         hub_ent_map = ws_payload["hub"]["entities"]
         for req_key in (
             "night_mode",
+            "faker_mode",
             "emergency_mode",
             "home_mood",
             "all_lights",
@@ -536,6 +537,27 @@ async def run_integration_test(config_dir: Path) -> None:
             "turn_off",
             {"entity_id": "switch.lumina_home_night_mode"},
             blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.lumina_home_home_status").state == "normal"
+
+        # Test Central Hub Faker Mode switch & domain service (time-agnostic assertions)
+        await hass.services.async_call(
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.lumina_home_faker_mode"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        hub_status_faker = hass.states.get("sensor.lumina_home_home_status")
+        assert hub_status_faker is not None and hub_status_faker.state == "faker", (
+            hub_status_faker
+        )
+        assert hub_status_faker.attributes.get("faker_mode") is True
+        assert hub_status_faker.attributes.get("faker_phase") is not None
+
+        await hass.services.async_call(
+            DOMAIN, "set_faker_mode", {"enabled": False}, blocking=True
         )
         await hass.async_block_till_done()
         assert hass.states.get("sensor.lumina_home_home_status").state == "normal"

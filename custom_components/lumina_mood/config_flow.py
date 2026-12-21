@@ -28,6 +28,7 @@ from .const import (
     CONF_ENTRY_TYPE,
     CONF_EXCLUDED_LIGHTS,
     CONF_EXTRA_EMERGENCY_LIGHTS,
+    CONF_FAKER_EXCLUDED_AREAS,
     CONF_ILLUMINANCE_SENSORS,
     CONF_MEDIA_PLAYERS,
     CONF_NAME,
@@ -195,6 +196,12 @@ class LuminaMoodOptionsFlow(OptionsFlow):
                     CONF_EMERGENCY_ALL_HA_LIGHTS,
                     default=bool(current.get(CONF_EMERGENCY_ALL_HA_LIGHTS, False)),
                 ): selector.BooleanSelector(),
+                vol.Optional(
+                    CONF_FAKER_EXCLUDED_AREAS,
+                    default=list(current.get(CONF_FAKER_EXCLUDED_AREAS) or ()),
+                ): selector.AreaSelector(
+                    selector.AreaSelectorConfig(multiple=True)
+                ),
             }
         )
         return self.async_show_form(step_id="hub_options", data_schema=schema)

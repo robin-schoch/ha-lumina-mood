@@ -27,6 +27,7 @@ from .const import (
     LABEL_EXCLUDE_ALIASES,
     LABEL_INCLUDE_ALIASES,
     LABEL_NIGHT_LOCK_ALIASES,
+    LABEL_NO_FAKER_ALIASES,
     LABEL_NO_MOOD_PREFIXES,
     LABEL_NO_NIGHT_ALIASES,
     LABEL_NO_TV_ALIASES,
@@ -187,6 +188,7 @@ class AreaDevices:
     suppressed_occupancy_sensors: tuple[str, ...] = ()
     light_reasons: Mapping[str, str] = field(default_factory=dict)
     area_night_lock: bool = False
+    area_no_faker: bool = False
 
     @property
     def all_lights(self) -> tuple[str, ...]:
@@ -984,6 +986,10 @@ def discover_areas_devices(
         bool(tags & LABEL_NIGHT_LOCK_ALIASES)
         for tags in area_tags_by_id.values()
     )
+    area_no_faker = any(
+        bool(tags & LABEL_NO_FAKER_ALIASES)
+        for tags in area_tags_by_id.values()
+    )
     return AreaDevices(
         occupancy_sensors=tuple(sorted(set(occupancy))),
         illuminance_sensors=tuple(sorted(set(illuminance))),
@@ -1001,6 +1007,7 @@ def discover_areas_devices(
         suppressed_occupancy_sensors=tuple(sorted(set(suppressed_occupancy))),
         light_reasons=reasons,
         area_night_lock=area_night_lock,
+        area_no_faker=area_no_faker,
     )
 
 
