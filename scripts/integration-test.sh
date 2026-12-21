@@ -113,8 +113,9 @@ VENV_DIR="$CACHE_DIR/venv"
 SHA_FILE="$CACHE_DIR/.installed_sha"
 
 # 1. Pull or update Home Assistant Core (shallow clone for speed)
-if [[ ! -d "$HA_CORE_DIR/.git" ]]; then
+if [[ ! -d "$HA_CORE_DIR/.git" ]] || ! git -C "$HA_CORE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "==> Cloning Home Assistant Core ($HA_REF, shallow) into $HA_CORE_DIR..."
+  rm -rf "$HA_CORE_DIR"
   git clone --depth 1 --branch "$HA_REF" https://github.com/home-assistant/core.git "$HA_CORE_DIR"
 elif [[ "$DO_UPDATE" -eq 1 ]]; then
   echo "==> Updating cached Home Assistant Core ($HA_REF)..."
@@ -127,8 +128,24 @@ fi
 CURRENT_SHA="$(git -C "$HA_CORE_DIR" rev-parse HEAD)"
 echo "==> Home Assistant Core commit: ${CURRENT_SHA:0:12}"
 
-# 2. Create or update virtualenv only when HA Core commit changed
-if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+# 2. Create or recreate virtualenv if missing, broken (e.g. dangling symlink after
+#    a Python patch upgrade on CI or Homebrew), or bound to a different Python install.
+EXPECTED_PY_ID="$("$PYTHON_BIN" -c 'import os, sys; print(sys.version_info[:3], os.path.realpath(sys.base_prefix))')"
+
+venv_is_healthy() {
+  [[ -x "$VENV_DIR/bin/python" && -x "$VENV_DIR/bin/pip" ]] || return 1
+  local venv_py_id
+  venv_py_id="$("$VENV_DIR/bin/python" -c 'import os, sys; print(sys.version_info[:3], os.path.realpath(sys.base_prefix))' 2>/dev/null)" || return 1
+  [[ "$venv_py_id" == "$EXPECTED_PY_ID" ]] || return 1
+  "$VENV_DIR/bin/pip" --version >/dev/null 2>&1 || return 1
+}
+
+if ! venv_is_healthy; then
+  if [[ -e "$VENV_DIR" || -L "$VENV_DIR" ]]; then
+    echo "==> Removing stale or broken virtualenv at $VENV_DIR..."
+    rm -rf "$VENV_DIR"
+  fi
+  rm -f "$SHA_FILE"
   echo "==> Creating virtualenv at $VENV_DIR..."
   "$PYTHON_BIN" -m venv "$VENV_DIR"
   "$VENV_DIR/bin/pip" install --upgrade pip wheel setuptools
@@ -145,7 +162,8 @@ if [[ "$INSTALLED_SHA" != "$CURRENT_SHA" ]] || ! "$VENV_DIR/bin/python" -c "impo
   "$VENV_DIR/bin/pip" install --no-deps -e "$HA_CORE_DIR"
   # Install exact matching frontend package so HA Core boots in normal mode (not recovery mode)
   FRONTEND_REQ="$("$VENV_DIR/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["requirements"][0])' "$HA_CORE_DIR/homeassistant/components/frontend/manifest.json")"
-  "$VENV_DIR/bin/pip" install --quiet "$FRONTEND_REQ" fnv-hash-fast lru-dict sqlalchemy aiohttp-fast-zlib >/dev/null 2>&1 || true
+  "$VENV_DIR/bin/pip" install --quiet "$FRONTEND_REQ"
+  "$VENV_DIR/bin/pip" install --quiet fnv-hash-fast lru-dict sqlalchemy aiohttp-fast-zlib >/dev/null 2>&1 || true
   printf '%s' "$CURRENT_SHA" > "$SHA_FILE"
 else
   echo "==> Cached Home Assistant Core venv is up to date (skipping pip install)"

@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -37,20 +37,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@v5
+        id: setup-python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
+      - name: Resolve Home Assistant Core HEAD
+        id: ha-core
+        run: |
+          sha="$(git ls-remote https://github.com/home-assistant/core.git refs/heads/master | awk '{print substr($1,1,12)}' || true)"
+          echo "sha=${sha:-unknown}" >> "$GITHUB_OUTPUT"
+
       - name: Cache Home Assistant Core checkout & venv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ha-lumina-mood
-          key: ha-core-v1-${{ runner.os }}-py314-${{ github.ref_name }}
+          key: ha-core-v2-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ steps.ha-core.outputs.sha }}
           restore-keys: |
-            ha-core-v1-${{ runner.os }}-py314-
+            ha-core-v2-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-
 
       - name: Run live HA Core startup integration test
         run: ./scripts/integration-test.sh
@@ -60,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run Hassfest
         uses: home-assistant/actions/hassfest@master
@@ -70,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run HACS Action
         uses: hacs/action@main
